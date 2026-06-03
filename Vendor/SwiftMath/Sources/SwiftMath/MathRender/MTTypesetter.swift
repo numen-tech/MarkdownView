@@ -63,8 +63,9 @@ func getInterElementSpaceArrayIndexForType(_ type:MTMathAtomType, row:Bool) -> I
             return 5;
         case .punctuation:
             return 6;
-        case .fraction,  // Fraction and inner are treated the same.
-             .inner:
+        case .fraction,  // Fraction, inner and table are treated the same.
+             .inner,
+             .table:
             return 7;
         case .radical:
             if row {
@@ -687,7 +688,8 @@ class MTTypesetter {
                     }
                     // We will consider tables as inner
                     self.addInterElementSpace(prevNode, currentType:.inner)
-                    atom.type = .inner;
+                    // The atom keeps its type: the same list can be typeset again (an accent does it), and
+                    // an .inner type would then send an MTMathTable down the MTInner path.
                     
                     let table = atom as! MTMathTable?
                     let display = self.makeTable(table)
