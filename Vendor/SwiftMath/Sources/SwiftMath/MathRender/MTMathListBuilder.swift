@@ -235,9 +235,12 @@ public struct MTMathListBuilder {
                 }
                 continue
             } else if char == "}" {
-                // \ means a command
                 assert(!oneCharOnly, "This should have been handled before")
-                assert(stop == nil, "This should have been handled before")
+                if let stop {
+                    // A matching brace already returned above. This argument still needs its terminator.
+                    self.setError(.characterNotFound, message: "Expected character not found: \(stop)")
+                    return nil
+                }
                 // We encountered a closing brace when there is no stop set, that means there was no
                 // corresponding opening brace.
                 self.setError(.mismatchBraces, message:"Mismatched braces.")
