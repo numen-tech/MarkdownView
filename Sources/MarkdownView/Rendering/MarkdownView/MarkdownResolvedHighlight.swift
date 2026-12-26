@@ -133,10 +133,10 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
         let spaces = rest.prefix { $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") }.count
         let newline = before.upperBound + spaces
         let ending = rest.dropFirst(spaces).prefix(2)
-        let length = ending.first == UInt8(ascii: "\n") ? 1 : ending.elementsEqual([0x0D, 0x0A]) ? 2 : 0
+        let length = ending.elementsEqual([0x0D, 0x0A]) ? 2 : [0x0A, 0x0D].contains(ending.first) ? 1 : 0
         guard length > 0, range.lowerBound <= newline, newline + length <= range.upperBound else { return nil }
         let start = sourceOffset(ofProcessed: newline)
-        return MarkdownSourceRun(range: start..<(start + length), isVerbatim: length == 1)
+        return MarkdownSourceRun(range: start..<(start + length), isVerbatim: ending.first == 0x0A)
     }
 
     /// The stretch of an inline code span: the code between its backticks (and the one space they
