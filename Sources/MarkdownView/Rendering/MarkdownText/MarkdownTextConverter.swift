@@ -175,7 +175,10 @@ struct MarkdownTextConverter: @MainActor MarkupVisitor {
     }
 
     func visitSoftBreak(_ softBreak: SoftBreak) -> TextContent {
-        RichText.Space(1).textContent
+        // numen fork (gemma4-qat#3123)
+        configuration.preservesSoftBreaks
+            ? RichText.LineBreak(1).textContent
+            : RichText.Space(1).textContent
     }
 
     func visitLineBreak(_ lineBreak: Markdown.LineBreak) -> TextContent {

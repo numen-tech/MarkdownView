@@ -58,7 +58,9 @@ struct MarkdownViewRenderer: @preconcurrency MarkupVisitor {
 
     /// numen fork (gemma4-qat#1765): the content direction of a block.
     func contentDirection(of markup: any Markup) -> LayoutDirection? {
-        MarkdownContentDirection.of(markup, skipsMath: mathContext != nil)
+        MarkdownContentDirection.of(
+            markup, skipsMath: mathContext != nil, softBreaksEndLines: configuration.preservesSoftBreaks
+        )
     }
 
     func visitDocument(_ document: Markdown.Document) -> MarkdownNodeView {
@@ -142,6 +144,11 @@ struct MarkdownViewRenderer: @preconcurrency MarkupVisitor {
     }
     
     func visitSoftBreak(_ softBreak: SoftBreak) -> MarkdownNodeView {
+        // numen fork (gemma4-qat#3123): the line ends here, as at a hard break. It carries no
+        // highlight: a background on a line's end could be drawn to the edge of the text.
+        if configuration.preservesSoftBreaks {
+            return MarkdownNodeView(softBreak.followsLineBreakTag ? "" : "\n")
+        }
         // numen fork: a span running across the line break keeps its highlight unbroken.
         // swift-markdown gives a soft break no range, so its neighbours bound it.
         if let highlight = configuration.resolvedHighlight,

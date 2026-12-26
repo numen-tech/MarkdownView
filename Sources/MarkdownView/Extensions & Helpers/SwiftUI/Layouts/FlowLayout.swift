@@ -4,9 +4,12 @@ struct FlowLayout: Layout {
     typealias Cache = [ViewRect]
     
     var verticleSpacing: CGFloat = 0
+    /// numen fork (gemma4-qat#3123): the subviews that start a new row even when they would fit.
+    var rowStarts: Set<Int> = []
     
-    init(verticleSpacing: CGFloat = 0) {
+    init(verticleSpacing: CGFloat = 0, rowStarts: Set<Int> = []) {
         self.verticleSpacing = verticleSpacing
+        self.rowStarts = rowStarts
     }
     
     func sizeThatFits(
@@ -25,11 +28,18 @@ struct FlowLayout: Layout {
         var rowHeight = CGFloat.zero
         var rects = [ViewRect]()
         var startIndex = 0
+        // The widest line above the last forced row.
+        var widthAbove = CGFloat.zero
         
         for (index, subview) in subviews.enumerated() {
             let subviewSize = subview.sizeThatFits(proposal)
 
-            if x + subviewSize.width > containerWidth {
+            let startsRow = index > 0 && rowStarts.contains(index)
+            if startsRow {
+                widthAbove = max(widthAbove, size.width)
+                size.width = .zero
+            }
+            if startsRow || x + subviewSize.width > containerWidth {
                 // Adjust the y position of subviews and cache them
                 adjustAndCache(&rects, rowHeight: rowHeight, to: &cache, startIndex: startIndex)
                 startIndex = index
@@ -56,6 +66,8 @@ struct FlowLayout: Layout {
             size.width = min(subviewSize.width + size.width, containerWidth)
             size.height = max(y + subviewSize.height, size.height)
         }
+        
+        size.width = max(size.width, widthAbove)
         
         // Add remaining rects
         if !rects.isEmpty {
