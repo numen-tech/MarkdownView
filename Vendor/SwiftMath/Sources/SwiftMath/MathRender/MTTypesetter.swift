@@ -770,7 +770,8 @@ class MTTypesetter {
                             // Add a kern of delta
                             currentPosition.x += delta;
                         }
-                        self.makeScripts(atom, display:line, index:UInt(NSMaxRange(atom.indexRange) - 1), delta:delta)
+                        // An overline's scripts are not finalized, so the atoms in them have no range.
+                        self.makeScripts(atom, display:line, index:UInt(max(0, NSMaxRange(atom.indexRange) - 1)), delta:delta)
                     }
             } // switch
             lastType = atom.type

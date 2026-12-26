@@ -311,7 +311,8 @@ public class MTFractionDisplay : MTDisplay {
         self.denominator = denominator;
         self.position = position;
         self.range = range;
-        assert(self.range.length == 1, "Fraction range length not 1 - range (\(range.location), \(range.length)")
+        // 0 in the script of an overline, which is not finalized.
+        assert(self.range.length <= 1, "Fraction range length not 1 - range (\(range.location), \(range.length)")
     }
 
     override public var ascent:CGFloat {

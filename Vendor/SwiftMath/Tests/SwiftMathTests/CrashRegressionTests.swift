@@ -71,7 +71,7 @@ final class CrashRegressionTests: XCTestCase {
             let list = try XCTUnwrap(MTMathListBuilder.build(fromString: latex, error: &error), latex)
             return try XCTUnwrap(MTTypesetter.createLineForMathList(list, font: font, style: .display)).width
         }
-        XCTAssertGreaterThan(try width("x = \\textcolor{red}{3}"), try width("x\\textcolor{red}{3}"))
+        XCTAssertEqual(try width("x=\\textcolor{red}{3}"), try width("x=3"), accuracy: 0.01)
     }
 
     // MARK: - Typesetting the same list twice
@@ -88,6 +88,17 @@ final class CrashRegressionTests: XCTestCase {
         let again = MTTypesetter.createLineForMathList(inner, font: font, style: .display, cramped: false)
         XCTAssertNotNil(again)
         XCTAssertGreaterThan(first.width, 0)
+    }
+
+    // MARK: - Scripts of an overline
+
+    /// They are not finalized, so an atom in them that has a script itself has no range.
+    func testAScriptInAnOverlinesScriptTypesets() throws {
+        let font = try XCTUnwrap(MTFontManager.fontManager.defaultFont)
+        for latex in ["\\overline{x}_{i_j}", "\\overline{x}^{-\\sin y_1}", "\\overline{x}^{n^2}", "\\overline{\\frac{a}{b}}^{2^}", "\\overline^{-x^2}"] {
+            let list = try XCTUnwrap(MTMathListBuilder.build(fromString: latex), latex)
+            XCTAssertNotNil(MTTypesetter.createLineForMathList(list, font: font, style: .display), latex)
+        }
     }
 
     // MARK: - Optional arguments and depth
