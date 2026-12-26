@@ -158,7 +158,7 @@ public class MTMathAtomFactory {
         "omicron" : MTMathAtom(type: .variable, value: "\u{03BF}"),
         "pi" : MTMathAtom(type: .variable, value: "\u{03C0}"),
         "rho" : MTMathAtom(type: .variable, value: "\u{03C1}"),
-        "varsigma" : MTMathAtom(type: .variable, value: "\u{03C1}"),
+        "varsigma" : MTMathAtom(type: .variable, value: "\u{03C2}"),
         "sigma" : MTMathAtom(type: .variable, value: "\u{03C3}"),
         "tau" : MTMathAtom(type: .variable, value: "\u{03C4}"),
         "upsilon" : MTMathAtom(type: .variable, value: "\u{03C5}"),
@@ -653,6 +653,40 @@ public class MTMathAtomFactory {
         }
     }
     
+    // MARK: - Signs written as characters
+
+    /// The atom of each sign that has a command: that of `\leq` for `≤`.
+    static let signs: [Character: MTMathAtom] = {
+        textToLatexLock.lock()
+        defer { textToLatexLock.unlock() }
+        let minus = atom(forCharacter: "-")
+        var commands: [Character: String] = [
+            "·": "cdot", "•": "bullet", "∂": "partial", "∆": "Delta", "µ": "mu",
+            "ϕ": "phi", "ϵ": "epsilon", "ϑ": "vartheta", "ϱ": "varrho", "ϖ": "varpi",
+        ]
+        for (name, atom) in supportedLatexSymbols {
+            guard atom.nucleus.count == 1, let sign = atom.nucleus.first, !sign.isASCII else { continue }
+            // Of two names for one sign always the same.
+            if let other = commands[sign], supportedLatexSymbols[other]?.nucleus != atom.nucleus || other <= name { continue }
+            commands[sign] = name
+        }
+        var signs = commands.compactMapValues { supportedLatexSymbols[$0] }
+        signs["−"] = minus
+        return signs
+    }()
+
+    /// The letters of the number sets, which have a font of their own.
+    static let numberSets: [Character: Character] = ["ℕ": "N", "ℤ": "Z", "ℚ": "Q", "ℝ": "R", "ℂ": "C", "ℙ": "P", "ℍ": "H"]
+
+    static let superscripts = Dictionary(uniqueKeysWithValues: zip(
+        "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻᴬᴮᴰᴱᴳᴴᴵᴶᴷᴸᴹᴺᴼᴾᴿᵀᵁⱽᵂ", "0123456789+-=()abcdefghijklmnoprstuvwxyzABDEGHIJKLMNOPRTUVW"))
+    static let subscripts = Dictionary(uniqueKeysWithValues: zip("₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ", "0123456789+-=()aehijklmnoprstuvx"))
+
+    /// The atom of a sign such as `≤`, as its command makes it.
+    static func atom(forSign sign: Character) -> MTMathAtom? {
+        signs[sign]?.copy()
+    }
+
     /** Returns a `MTMathList` with one atom per character in the given string. This function
      does not do any LaTeX conversion or interpretation. It simply uses `atom(forCharacter:)` to
      convert the characters to atoms. Any character that cannot be converted is ignored. */
