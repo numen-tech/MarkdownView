@@ -208,24 +208,27 @@ struct MarkdownFocusLayout {
         self.rows = rows
     }
 
-    /// The UTF-16 ranges of a text's paragraphs that hold something, without their line breaks. None
-    /// when each starts with a line separator: the layout has no character for one, so nothing tells
-    /// it where a paragraph's first unit is.
+    /// The UTF-16 ranges of a text's paragraphs that hold something, without their line breaks. The
+    /// layout has no character for a line separator, so a paragraph of nothing else holds nothing, and
+    /// there are none when each starts with one: nothing tells where a paragraph's first unit is.
     static func paragraphs(of text: String) -> [Range<Int>] {
         var paragraphs: [Range<Int>] = []
         var hasFirstUnit = false
+        var holdsSomething = false
         var lower = 0
         var offset = 0
         for unit in text.utf16 {
             if unit == 0x0A || unit == 0x0D || unit == 0x2029 {
-                if offset > lower { paragraphs.append(lower..<offset) }
+                if holdsSomething { paragraphs.append(lower..<offset) }
+                holdsSomething = false
                 lower = offset + 1
-            } else if offset == lower, ![0x0B, 0x0C, 0x85, 0x2028].contains(unit) {
-                hasFirstUnit = true
+            } else if ![0x0B, 0x0C, 0x85, 0x2028].contains(unit) {
+                holdsSomething = true
+                if offset == lower { hasFirstUnit = true }
             }
             offset += 1
         }
-        if offset > lower { paragraphs.append(lower..<offset) }
+        if holdsSomething { paragraphs.append(lower..<offset) }
         return hasFirstUnit ? paragraphs : []
     }
 

@@ -100,7 +100,7 @@ struct MarkdownViewRenderer: @preconcurrency MarkupVisitor {
         let highlight = configuration.resolvedHighlight
         let highlightedRange = highlight?.highlightedRange(in: text.plainText, nodeRange: text.range)
         let stretches = highlightedRange == nil
-            ? [] : highlight?.stretches(of: text.plainText, nodeRange: text.range) ?? []
+            ? [] : highlight?.stretches(of: text) ?? []
 
         if mathContext != nil {
             return InlineMathOrText(
@@ -190,7 +190,7 @@ struct MarkdownViewRenderer: @preconcurrency MarkupVisitor {
             let code = inlineCode.code
             attributedString = highlight.attributed(
                 code, highlightedRange: code.startIndex..<code.endIndex,
-                stretches: highlight.stretches(ofCode: code, nodeRange: inlineCode.range)
+                stretches: highlight.stretches(of: inlineCode)
             )
         }
         attributedString.foregroundColor = tintColor

@@ -115,19 +115,36 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
 
     /// The stretches of a text node that can be led back to its source, in order: all of a verbatim
     /// node or one that differs by smart punctuation, none of any other (escapes, entities).
-    func stretches(of plainText: String, nodeRange: SourceRange?) -> [Stretch] {
-        guard !plainText.isEmpty, let reported = byteRange(of: nodeRange) else { return [] }
+    func stretches(of node: Markdown.Text) -> [Stretch] {
+        let plainText = node.plainText
+        guard !plainText.isEmpty, let reported = placedRange(of: node) else { return [] }
         if let bytes = verbatim(plainText, in: reported) {
             return [Stretch(text: plainText.startIndex..<plainText.endIndex, processed: bytes, isVerbatim: true)]
         }
         return punctuationStretches(in: plainText, reported: reported) ?? []
     }
 
+    /// The bytes a node covers, nil behind a backslash hard break in the same block: cmark doesn't
+    /// count that line, so what follows can be reported on the same text one line too early.
+    private func placedRange(of node: any Markup) -> Range<Int>? {
+        guard let reported = byteRange(of: node.range) else { return nil }
+        var block = node.parent
+        while let inline = block, !(inline is any BlockMarkup) || inline.range == nil { block = inline.parent }
+        guard let blockRange = byteRange(of: block?.range) else { return nil }
+        let isBehindBreak = lineStarts.contains { start in
+            guard start > blockRange.lowerBound, start <= reported.lowerBound else { return false }
+            let line = processedText.utf8.prefix(start)
+            return line.last { $0 != 0x0A && $0 != 0x0D } == UInt8(ascii: "\\")
+        }
+        return isBehindBreak ? nil : reported
+    }
+
     /// The source of a soft break shown as a line break, when the span covers it: the newline behind
     /// the text before it, past the spaces a line may end with. swift-markdown gives a break no range.
     func sourceRun(of softBreak: SoftBreak) -> MarkdownSourceRun? {
         guard softBreak.indexInParent > 0,
-              let before = byteRange(of: softBreak.parent?.child(at: softBreak.indexInParent - 1)?.range)
+              let previous = softBreak.parent?.child(at: softBreak.indexInParent - 1),
+              let before = placedRange(of: previous)
         else { return nil }
         let rest = processedText.utf8.dropFirst(before.upperBound)
         let spaces = rest.prefix { $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") }.count
@@ -139,10 +156,12 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
         return MarkdownSourceRun(range: start..<(start + length), isVerbatim: ending.first == 0x0A)
     }
 
-    /// The stretch of an inline code span: the code between its backticks (and the one space they
-    /// may hold), none when the source writes it otherwise (a line break in it).
-    func stretches(ofCode code: String, nodeRange: SourceRange?) -> [Stretch] {
-        guard !code.isEmpty, let reported = byteRange(of: nodeRange) else { return [] }
+    /// The stretch of an inline code span: the part of the code between its backticks (and the one
+    /// space they may hold) that the span covers, none when the source writes it otherwise (a line
+    /// break in it).
+    func stretches(of node: InlineCode) -> [Stretch] {
+        let code = node.code
+        guard !code.isEmpty, let reported = placedRange(of: node) else { return [] }
         let utf8 = processedText.utf8
         let bytes = Array(utf8.dropFirst(reported.lowerBound).prefix(reported.count))
         let fence = bytes.prefix { $0 == UInt8(ascii: "`") }.count
@@ -150,8 +169,12 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
             let rest = bytes.dropFirst(start + code.utf8.count)
             guard rest.allSatisfy({ $0 == UInt8(ascii: "`") || $0 == UInt8(ascii: " ") }) else { continue }
             let lower = reported.lowerBound + start
+            let first = Self.characterBoundary(in: code[...], utf8Offset: range.lowerBound - lower, roundingUp: false)
+            let last = Self.characterBoundary(in: code[...], utf8Offset: range.upperBound - lower, roundingUp: true)
+            guard first < last else { return [] }
+            let offset = lower + code.utf8.distance(from: code.startIndex, to: first)
             return [Stretch(
-                text: code.startIndex..<code.endIndex, processed: lower..<(lower + code.utf8.count), isVerbatim: true
+                text: first..<last, processed: offset..<(offset + code[first..<last].utf8.count), isVerbatim: true
             )]
         }
         return []
