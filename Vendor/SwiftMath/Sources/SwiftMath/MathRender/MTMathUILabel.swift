@@ -235,7 +235,7 @@ public class MTMathUILabel : MTView {
         // drawing code
         let context = MTGraphicsGetCurrentContext()!
         context.saveGState()
-        displayList!.draw(context)
+        displayList?.draw(context)
         context.restoreGState()
     }
     

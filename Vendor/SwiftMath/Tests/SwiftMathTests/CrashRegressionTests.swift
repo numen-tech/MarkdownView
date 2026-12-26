@@ -113,6 +113,28 @@ final class CrashRegressionTests: XCTestCase {
         XCTAssertLessThan(display.ascent + display.descent, 30 * 16384)
     }
 
+    // MARK: - Drawing
+
+    /// Setting a formula leaves the display list to the next layout.
+    @MainActor
+    func testALabelDrawnBeforeItsLayoutDrawsNothing() throws {
+        let label = MTMathUILabel(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
+        label.latex = "x"
+        #if os(macOS)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 40, bitsPerSample: 8,
+                                                    samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                                    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        defer { NSGraphicsContext.current = nil }
+        label.draw(label.bounds)
+        #else
+        UIGraphicsBeginImageContext(label.bounds.size)
+        defer { UIGraphicsEndImageContext() }
+        label.draw(label.bounds)
+        #endif
+        XCTAssertNil(label.displayList)
+    }
+
     // MARK: - Optional arguments and depth
 
     func testAClosingBraceInAnOptionalArgumentIsAnError() {
