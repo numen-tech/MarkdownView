@@ -49,7 +49,7 @@ struct MarkdownSoftBreakTests {
             ("behind a bold lead line and a space", "Été.\n\n**Lead:** \nThe rest.", "**Lead:** \nThe rest.",
              [("Lead", ["Lead"]), ("rest", ["rest"]), ("\n", ["\n"])]),
             ("in a quote", "> one\n> two", "one\n> two", [("one\n> two", ["one\ntwo"])]),
-            ("behind a backslash break in emphasis", "*A\\\nxx\ny*\nz", "*A\\\nxx\ny*\nz", [("A", ["A"]), ("xx\ny", []), ("z", [])]),
+            ("behind a backslash break in emphasis", "*A\\\nxx\ny*\nz", "*A\\\nxx\ny*\nz", [("A", ["A"]), ("xx\ny", ["xx\n"]), ("z", [])]),
             ("past the sentence's end", "One.\nTwo.", "One.", [("One", ["One"]), ("\n", [])]),
         ]
         for row in rows {

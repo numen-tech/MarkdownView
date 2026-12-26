@@ -34,13 +34,12 @@ struct MarkdownHighlightFocusTests {
         Case(name: "inline code partly in the sentence", markdown: "Run `make test` now.", sentence: "test` now.", word: "make", marks: []),
         Case(name: "inline code cut by the sentence", markdown: "Run `make test` now.", sentence: "test` now.", word: "make test", marks: ["test"]),
         Case(name: "before a backslash break", markdown: "A go\\\ngo\ngo", word: "A go", marks: ["A go"]),
-        Case(name: "behind a backslash break", markdown: "A\\\ngo\ngo", word: "go", marks: []),
-        Case(name: "lines behind a backslash break", markdown: "A\\\nto\ngo **on**\ngo **on**", word: "go **on**", marks: []),
-        Case(name: "behind a backslash break, indented", markdown: "A\n    go\\\ngo", word: "go", marks: []),
         Case(name: "behind two literal backslashes", markdown: "A\\\\\nnext", word: "next", marks: ["next"]),
         Case(name: "behind a hard break of spaces", markdown: "A  \ngo **on**", word: "go **on**", marks: ["go on"]),
         Case(name: "on a quote's lazy line", markdown: "> A\n`x`x`y`", word: "x`y", marks: []),
-        Case(name: "behind a link definition", markdown: "[a]: b\ngo\ngo", word: "go", marks: []),
+        Case(name: "a link and its definition", markdown: "[Docs][d]: read this\n\n[d]: https://a.b", word: "read", marks: ["read"]),
+        Case(name: "a label its link repeats", markdown: "See [a.b](https://a.b) or `a.b`.", word: "a.b", marks: ["a.b"]),
+        Case(name: "equal texts", markdown: "**It's** \"so\", **it's** **it's** *so*.", word: "it's", marks: ["it\u{2019}s"]),
         Case(name: "only the spaces behind it in the sentence", markdown: "It's  \nnext", sentence: "  \nnext", word: "It's", marks: []),
         Case(name: "padded inline code", markdown: "Run `` a`b `` now.", word: "a`b", marks: ["a`b"]),
         Case(name: "escape", markdown: "A \\* b word.", word: "word", marks: []),
@@ -56,6 +55,32 @@ struct MarkdownHighlightFocusTests {
     func placesTheWord(_ row: Case) throws {
         let displayed = try displayedMarks(row)
         #expect(displayed == row.marks)
+    }
+
+    /// Where cmark reports an equal text's place for another one, the mark is on the right one or nowhere.
+    @Test("An equal text elsewhere never takes the mark", .tags(.rendering), arguments: [
+        "A\\\ngo\ngo",
+        "A\\\nto\n*go*\n*go*",
+        "A\n    go\\\ngo",
+        "`a\nb`\\\ngo\ngo",
+        "[a]: b\n[note]\ngo\ngo",
+        "[a](\nb)\ngo\ngo",
+        ">   A\n    *go* go",
+        "> A\n*go* go *go*",
+        "Il **go** *go* `go` go.",
+    ])
+    func equalTexts(_ markdown: String) throws {
+        let (displayed, origins) = try focused(Case(name: "", markdown: markdown, word: "go", marks: []))
+        let equals = displayed.ranges(of: "go")
+        var source = markdown.startIndex..<markdown.endIndex
+        for equal in equals {
+            let word = try #require(markdown.range(of: "go", range: source))
+            source = word.upperBound..<markdown.endIndex
+            let bytes = markdown.utf8.distance(from: markdown.startIndex, to: word.lowerBound)
+            let lower = displayed.utf16.distance(from: displayed.startIndex, to: equal.lowerBound)
+            let marks = origins.displayedRanges(of: bytes..<(bytes + 2))
+            #expect(marks.isEmpty || marks == [lower..<(lower + 2)], "\(bytes)")
+        }
     }
 
     @Test("A formula before the word does not move it", .tags(.rendering, .math))
@@ -86,6 +111,14 @@ struct MarkdownHighlightFocusTests {
     }
 
     private func displayedMarks(_ row: Case, block: Int = 0, math: Bool = false) throws -> [String] {
+        let (displayed, origins) = try focused(row, block: block, math: math)
+        let units = Array(displayed.utf16)
+        return origins.displayedRanges(of: MarkdownHighlightedSpanTests.bytes(of: row.word, in: row.markdown))
+            .map { String(decoding: units[$0], as: UTF16.self) }
+    }
+
+    /// The text a block displays, and where it came from.
+    private func focused(_ row: Case, block: Int = 0, math: Bool = false) throws -> (String, MarkdownFocusOrigins) {
         let result = MarkdownDocumentParser.parse(
             MarkdownParseRequest(
                 sourceText: row.markdown, mathContext: math ? MarkdownMathContext() : nil, elementRenderers: []
@@ -103,10 +136,7 @@ struct MarkdownHighlightFocusTests {
         if node is BlockQuote { node = try #require(node.child(at: 0)) }
         let text = try #require(renderer.visit(node).asAttributedString)
         let displayed = MarkdownBidiIsolation.isolated(text, layoutDirection: .leftToRight)
-        let units = Array(String(displayed.characters).utf16)
-        return MarkdownFocusOrigins(text: text, displayed: displayed)
-            .displayedRanges(of: MarkdownHighlightedSpanTests.bytes(of: row.word, in: row.markdown))
-            .map { String(decoding: units[$0], as: UTF16.self) }
+        return (String(displayed.characters), MarkdownFocusOrigins(text: text, displayed: displayed))
     }
 
     // MARK: - Layout

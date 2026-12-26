@@ -17,8 +17,6 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
     var processedText: String
     /// The UTF-8 offset where each line of `processedText` starts; index 0 is line 1.
     var lineStarts: [Int]
-    /// Where a line of `processedText` ends with a backslash: the offset of its newline.
-    private var backslashLineEnds: [Int]
     /// The formulas the preprocessor replaced, in order: what leads an offset into `processedText`
     /// back to the source (`sourceOffset(ofProcessed:)`).
     var replacements: [Replacement]
@@ -44,11 +42,6 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
         self.color = span.color
         self.processedText = processedText
         self.lineStarts = Self.lineStarts(of: processedText)
-        var previous: UInt8?
-        self.backslashLineEnds = processedText.utf8.enumerated().compactMap { offset, byte in
-            defer { previous = byte }
-            return previous == UInt8(ascii: "\\") && (byte == 0x0A || byte == 0x0D) ? offset : nil
-        }
     }
 
     // MARK: Nodes
@@ -125,69 +118,121 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
     /// node or one that differs by smart punctuation, none of any other (escapes, entities).
     func stretches(of node: Markdown.Text) -> [Stretch] {
         let plainText = node.plainText
-        guard !plainText.isEmpty, let reported = placedRange(of: node) else { return [] }
-        if let bytes = verbatim(plainText, in: reported) {
-            return [Stretch(text: plainText.startIndex..<plainText.endIndex, processed: bytes, isVerbatim: true)]
+        guard !plainText.isEmpty, let reported = byteRange(of: node.range) else { return [] }
+        let stretches: [Stretch] = if let bytes = verbatim(plainText, in: reported) {
+            [Stretch(text: plainText.startIndex..<plainText.endIndex, processed: bytes, isVerbatim: true)]
+        } else {
+            punctuationStretches(in: plainText, reported: reported) ?? []
         }
-        return punctuationStretches(in: plainText, reported: reported) ?? []
+        return !stretches.isEmpty && isPlaced(plainText, of: node, at: reported.lowerBound) ? stretches : []
     }
 
-    /// The bytes a node covers, nil where cmark's position can't be relied on: `verbatim` alone would
-    /// take an equal text elsewhere. A paragraph's lines are reported as if each began in its first
-    /// line's column, and neither a backslash hard break nor a link definition in front of the text
-    /// is counted as a line.
-    private func placedRange(of node: any Markup) -> Range<Int>? {
-        guard let nodeRange = node.range, let reported = byteRange(of: nodeRange) else { return nil }
+    /// Whether `text`, a node's own, came from `offset`. cmark reports some places wrongly: behind a
+    /// backslash hard break, a line break in a link or a link definition, on a lazy or indented
+    /// line, behind an escaped `|` in a table. An equal text that stands there passes `verbatim`,
+    /// so a text its block holds more than once must have as many equals before it, and in all, in
+    /// the source as in the parsed block.
+    private func isPlaced(_ text: String, of node: any Markup, at offset: Int) -> Bool {
         var ancestor = node.parent
         while let inline = ancestor, !(inline is any BlockMarkup) || inline.range == nil { ancestor = inline.parent }
-        guard let block = ancestor, let start = block.range?.lowerBound, let blockRange = byteRange(of: block.range)
-        else { return nil }
+        guard let block = ancestor, let blockRange = byteRange(of: block.range), blockRange.contains(offset)
+        else { return false }
 
-        for line in Set([nodeRange.lowerBound.line, nodeRange.upperBound.line]) where line > start.line {
-            let content = processedText.utf8.dropFirst(lineStarts[line - 1])
-            let prefix = content.prefix(start.column - 1)
-            guard prefix.allSatisfy({ $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") || $0 == UInt8(ascii: ">") }),
-                  let first = content.dropFirst(start.column - 1).first, first != UInt8(ascii: " "), first != UInt8(ascii: "\t")
-            else { return nil }
-        }
-        let firstLine = processedText.utf8.dropFirst(blockRange.lowerBound).prefix { $0 != 0x0A && $0 != 0x0D }
-        if firstLine.first == UInt8(ascii: "["), String(decoding: firstLine, as: UTF8.self).contains("]:"),
-           (block.child(at: 0) as? Markdown.Text)?.plainText.hasPrefix("[") != true {
-            return nil
-        }
-        if backslashLineEnds.contains(where: { blockRange.contains($0) }) {
-            let lower = start.line + Self.lineBreaks(before: node)
-            guard nodeRange.lowerBound.line == lower,
-                  nodeRange.upperBound.line == lower + Self.lineBreaks(in: node)
-            else { return nil }
-        }
-        return reported
+        // The spaces at a text's ends are not everywhere the source's.
+        let spaces = text.utf8.prefix { $0 == UInt8(ascii: " ") }.count
+        var trimmed = Array(text.utf8.dropFirst(spaces))
+        while trimmed.last == UInt8(ascii: " ") { trimmed.removeLast() }
+        let needle = Self.straightened(trimmed.isEmpty ? Array(text.utf8) : trimmed)
+        let start = trimmed.isEmpty ? offset : offset + spaces
+
+        let bytes = processedText.utf8.dropFirst(blockRange.lowerBound).prefix(blockRange.count)
+        let source = Self.offsets(of: needle, in: Self.straightened(Array(bytes)))
+        guard source.count > 1 else { return source.count == 1 }
+        let sourceStart = Self.straightened(Array(bytes.prefix(start - blockRange.lowerBound))).count
+
+        var parsed = ParsedText(node: node, source: String(decoding: bytes, as: UTF8.self))
+        parsed.append(block)
+        guard let nodeStart = parsed.nodeStart else { return false }
+        let equals = Self.offsets(of: needle, in: Self.straightened(parsed.bytes))
+        let parsedStart = Self.straightened(Array(parsed.bytes.prefix(nodeStart))).count + (trimmed.isEmpty ? 0 : spaces)
+        return equals.count == source.count
+            && equals.firstIndex(of: parsedStart) == source.firstIndex(of: sourceStart)
+            && source.contains(sourceStart)
     }
 
-    /// The line breaks of a block's text in front of a node.
-    private static func lineBreaks(before node: any Markup) -> Int {
-        var count = 0
-        var node = node
-        while !(node is any BlockMarkup), let parent = node.parent {
-            count += parent.children.prefix(node.indexInParent).reduce(0) { $0 + lineBreaks(in: $1) }
-            node = parent
+    /// A block's text as its nodes have it, with what the source writes between them where an equal
+    /// of a node's text can hide: code's fences and a link's destination.
+    private struct ParsedText {
+        var node: any Markup
+        var source: String
+        var bytes: [UInt8] = []
+        /// Where the text of `node` starts.
+        var nodeStart: Int?
+
+        mutating func append(_ markup: any Markup) {
+            let isNode = markup.isIdentical(to: node)
+            switch markup {
+            case let text as Markdown.Text:
+                if isNode { nodeStart = bytes.count }
+                bytes += text.plainText.utf8
+            case let code as InlineCode:
+                bytes.append(UInt8(ascii: "`"))
+                if isNode { nodeStart = bytes.count }
+                bytes += Array(code.code.utf8) + [UInt8(ascii: "`")]
+            case let html as InlineHTML:
+                bytes += html.rawHTML.utf8
+            case is SoftBreak, is LineBreak:
+                bytes.append(UInt8(ascii: "\n"))
+            default:
+                for child in markup.children { append(child) }
+                let destination = (markup as? Markdown.Link)?.destination ?? (markup as? Markdown.Image)?.source
+                if let destination, !destination.isEmpty, source.contains("](" + destination) {
+                    bytes += Array(("](" + destination).utf8)
+                }
+                if !(markup is any InlineMarkup) { bytes.append(UInt8(ascii: "\n")) }
+            }
         }
-        return count
     }
 
-    private static func lineBreaks(in node: any Markup) -> Int {
-        if node is SoftBreak || node is LineBreak { return 1 }
-        return node.children.reduce(0) { $0 + lineBreaks(in: $1) }
+    /// `bytes` with the punctuation cmark curls or joins written as in the source.
+    private static func straightened(_ bytes: [UInt8]) -> [UInt8] {
+        guard bytes.contains(0xE2) else { return bytes }
+        var straight: [UInt8] = []
+        straight.reserveCapacity(bytes.count)
+        var index = 0
+        while index < bytes.count {
+            if bytes[index] == 0xE2, index + 2 < bytes.count, bytes[index + 1] == 0x80,
+               let written = smartPunctuation[Character(Unicode.Scalar(0x2000 + UInt32(bytes[index + 2]) - 0x80)!)]?.first {
+                straight += written
+                index += 3
+            } else {
+                straight.append(bytes[index])
+                index += 1
+            }
+        }
+        return straight
+    }
+
+    private static func offsets(of needle: [UInt8], in bytes: [UInt8]) -> [Int] {
+        guard let first = needle.first, needle.count <= bytes.count else { return [] }
+        return (0...(bytes.count - needle.count)).filter {
+            bytes[$0] == first && bytes[$0..<($0 + needle.count)].elementsEqual(needle)
+        }
     }
 
     /// The source of a soft break shown as a line break, when the span covers it: the newline behind
-    /// the text before it, past the spaces a line may end with. swift-markdown gives a break no range.
+    /// the text before it, past the spaces a line may end with, when that text's own place is known.
+    /// swift-markdown gives a break no range.
     func sourceRun(of softBreak: SoftBreak) -> MarkdownSourceRun? {
         guard softBreak.indexInParent > 0,
               let previous = softBreak.parent?.child(at: softBreak.indexInParent - 1),
-              let reported = byteRange(of: previous.range), reported.upperBound < range.upperBound,
-              let before = placedRange(of: previous)
+              let before = byteRange(of: previous.range), before.overlaps(range)
         else { return nil }
+        var leaf = previous
+        while leaf.childCount > 0, let last = leaf.child(at: leaf.childCount - 1) { leaf = last }
+        let stretches = (leaf as? Markdown.Text).map { self.stretches(of: $0) }
+            ?? (leaf as? InlineCode).map { self.stretches(of: $0) } ?? []
+        guard !stretches.isEmpty else { return nil }
         let rest = processedText.utf8.dropFirst(before.upperBound)
         let spaces = rest.prefix { $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") }.count
         let newline = before.upperBound + spaces
@@ -203,7 +248,7 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
     /// break in it).
     func stretches(of node: InlineCode) -> [Stretch] {
         let code = node.code
-        guard !code.isEmpty, let reported = placedRange(of: node) else { return [] }
+        guard !code.isEmpty, let reported = byteRange(of: node.range) else { return [] }
         let utf8 = processedText.utf8
         let bytes = Array(utf8.dropFirst(reported.lowerBound).prefix(reported.count))
         let fence = bytes.prefix { $0 == UInt8(ascii: "`") }.count
@@ -213,7 +258,7 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
             let lower = reported.lowerBound + start
             let first = Self.characterBoundary(in: code[...], utf8Offset: range.lowerBound - lower, roundingUp: false)
             let last = Self.characterBoundary(in: code[...], utf8Offset: range.upperBound - lower, roundingUp: true)
-            guard first < last else { return [] }
+            guard first < last, isPlaced(code, of: node, at: lower) else { return [] }
             let offset = lower + code.utf8.distance(from: code.startIndex, to: first)
             return [Stretch(
                 text: first..<last, processed: offset..<(offset + code[first..<last].utf8.count), isVerbatim: true
