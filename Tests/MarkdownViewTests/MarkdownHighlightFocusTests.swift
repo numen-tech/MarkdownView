@@ -36,6 +36,12 @@ struct MarkdownHighlightFocusTests {
         Case(name: "before a backslash break", markdown: "A go\\\ngo\ngo", word: "A go", marks: ["A go"]),
         Case(name: "behind a backslash break", markdown: "A\\\ngo\ngo", word: "go", marks: []),
         Case(name: "lines behind a backslash break", markdown: "A\\\nto\ngo **on**\ngo **on**", word: "go **on**", marks: []),
+        Case(name: "behind a backslash break, indented", markdown: "A\n    go\\\ngo", word: "go", marks: []),
+        Case(name: "behind two literal backslashes", markdown: "A\\\\\nnext", word: "next", marks: ["next"]),
+        Case(name: "behind a hard break of spaces", markdown: "A  \ngo **on**", word: "go **on**", marks: ["go on"]),
+        Case(name: "on a quote's lazy line", markdown: "> A\n`x`x`y`", word: "x`y", marks: []),
+        Case(name: "behind a link definition", markdown: "[a]: b\ngo\ngo", word: "go", marks: []),
+        Case(name: "only the spaces behind it in the sentence", markdown: "It's  \nnext", sentence: "  \nnext", word: "It's", marks: []),
         Case(name: "padded inline code", markdown: "Run `` a`b `` now.", word: "a`b", marks: ["a`b"]),
         Case(name: "escape", markdown: "A \\* b word.", word: "word", marks: []),
         Case(name: "entity", markdown: "R&amp;D word.", word: "word", marks: []),
@@ -93,7 +99,8 @@ struct MarkdownHighlightFocusTests {
             configuration: configuration.resolvingHighlight(against: result), mathContext: result.mathContext,
             elementRenderers: []
         )
-        let node = try #require(result.document.child(at: block))
+        var node = try #require(result.document.child(at: block))
+        if node is BlockQuote { node = try #require(node.child(at: 0)) }
         let text = try #require(renderer.visit(node).asAttributedString)
         let displayed = MarkdownBidiIsolation.isolated(text, layoutDirection: .leftToRight)
         let units = Array(String(displayed.characters).utf16)
