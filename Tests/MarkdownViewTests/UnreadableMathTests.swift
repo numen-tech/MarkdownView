@@ -9,13 +9,20 @@ struct UnreadableMathTests {
         ("x^2", true), ("\\frac{1}{2}", true), ("\\begin{matrix}a\\\\b\\end{matrix}", true),
         // The row's end stands in for the missing argument.
         ("\\begin{matrix}\\frac{1}\\\\a\\\\b\\end{matrix}", true),
-        ("\\nosuchcommand{x}", false), ("\\frac{1}{2", false), ("∞", false), ("x ∞", true), ("{}", true), (" ", true),
-        ("\\displaystyle ∞", false), ("\\textcolor{red}{∞}", false), ("%", false), ("\\colorbox{#F00}{∞}", false), ("^{∞}", false), ("{}^2", true),
-        ("\\text{你好 世界}", false), ("\\begin{matrix}∞&∞\\end{matrix}", false), ("\\left.∞\\right.", false), ("\\left(∞\\right)", true), ("\\quad", true), ("\\displaystyle", true),
+        ("\\nosuchcommand{x}", false), ("\\frac{1}{2", false), ("{}", true), (" ", true), ("{}^2", true), ("\\quad", true), ("\\displaystyle", true),
+        // A sign that has a command is drawn; one left out would change what the formula says.
+        ("x≤3", true), ("∞", true), ("x²", true), ("x∈ℝ", true), ("√2", true), ("\\text{你好 世界}", true),
+        ("100%", true), ("100% of x", false), ("a#b", false), ("€ 5", true), ("速度", true), ("√ab", false), ("\\begin{matrix}√&1\\end{matrix}", false),
         (String(repeating: "\\frac{1}{", count: 400) + "x" + String(repeating: "}", count: 400), false),
     ])
     @MainActor func readability(latex: String, isRead: Bool) {
         #expect(SwiftMathView.canRead(latex) == isRead)
+    }
+
+    /// What isn't drawn shows as written, cut where nobody reads on.
+    @Test func source() {
+        #expect(SwiftMathView.source("$√ab$") == "$√ab$")
+        #expect(SwiftMathView.source(String(repeating: "x", count: 5000)).count == 2001)
     }
 
     /// Each level doubles the height, and a sparse table is as large as its longest row and column.
@@ -24,9 +31,9 @@ struct UnreadableMathTests {
         let latex = String(repeating: "\\left(\\frac{1}{", count: levels) + "x" + String(repeating: "}\\right)", count: levels)
         #expect(SwiftMathView.canRead(latex))
         #expect(SwiftMathView.isRunaway(latex, fontSize: 17, labelMode: .display) == isRunaway)
-        let table = "\\begin{matrix}" + String(repeating: "&", count: levels * 20) + String(repeating: "\\\\x", count: levels * 20) + "\\end{matrix}"
+        let table = "\\begin{matrix}" + String(repeating: "&", count: levels * 10) + String(repeating: "\\\\x", count: levels * 10) + "\\end{matrix}"
         #expect(SwiftMathView.isRunaway(table, fontSize: 17, labelMode: .display) == isRunaway)
-        let long = "\\begin{matrix}" + String(repeating: "x\\\\", count: levels * 20) + "\\end{matrix}"
+        let long = "\\begin{matrix}" + String(repeating: "x\\\\", count: levels * 10) + "\\end{matrix}"
         #expect(!SwiftMathView.isRunaway(long, fontSize: 17, labelMode: .display))
     }
 

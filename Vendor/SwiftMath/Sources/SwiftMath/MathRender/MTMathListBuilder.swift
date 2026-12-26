@@ -58,6 +58,8 @@ enum MTParseErrors:Int {
     case internalError
     /// Limit control applied incorrectly
     case invalidLimits
+    /// A character that has no atom. Without it the formula would say something else.
+    case invalidCharacter
 }
 
 let MTParseError = "ParseError"
@@ -82,6 +84,10 @@ public struct MTMathListBuilder {
     /// list, so 49 nested `\frac{}{}` or 99 nested `\left( \right)` are read.
     private var listDepth = 0
     static let maximumListDepth = 100
+    private var deepestList = 0
+    /// The largest length in bytes times the square of the depth, for a formula over 1,000 bytes. 98 nested
+    /// matrices around 5,000 characters held the main thread for 20 s; ten levels around 10,000 are still read.
+    static let maximumWork = 1_000_000
     
     // MARK: - Character-handling routines
     
@@ -148,6 +154,10 @@ public struct MTMathListBuilder {
     /// Builds a mathlist from the internal `string`. Returns nil if there is an error.
     public mutating func build() -> MTMathList? {
         let list = self.buildInternal(false)
+        // Every level around a long content measures all of it again.
+        if error == nil, string.utf8.count > 1000, string.utf8.count * deepestList * deepestList > Self.maximumWork {
+            self.setError(.internalError, message: "Too long for how deeply it is nested")
+        }
         if self.hasCharacters && error == nil {
             self.setError(.mismatchBraces, message: "Mismatched braces: \(self.string)")
             return nil
@@ -180,6 +190,138 @@ public struct MTMathListBuilder {
         return output
     }
     
+    /// Whether `char` is a superscript (true) or a subscript (false) of its own; nil if neither.
+    private func scriptKind(of char: Character) -> Bool? {
+        if MTMathAtomFactory.superscripts[char] != nil { return true }
+        return MTMathAtomFactory.subscripts[char] != nil ? false : nil
+    }
+
+    /// The scripts from `first` on that belong together, as the list `^{…}` or `_{…}` makes.
+    private mutating func readScript(from first: Character, isSuper: Bool) -> MTMathList {
+        let table = isSuper ? MTMathAtomFactory.superscripts : MTMathAtomFactory.subscripts
+        var characters = String(table[first]!)
+        while hasCharacters, let next = table[string[currentCharIndex]] {
+            characters.append(next)
+            currentCharIndex = string.index(after: currentCharIndex)
+        }
+        return styledList(of: characters)
+    }
+
+    private func attach(_ script: MTMathList, isSuper: Bool, to atom: inout MTMathAtom?, in list: MTMathList) {
+        if atom == nil || !atom!.isScriptAllowed() || (isSuper ? atom!.superScript : atom!.subScript) != nil {
+            atom = MTMathAtom(type: .ordinary, value: "")
+            list.add(atom!)
+        }
+        if isSuper { atom!.superScript = script } else { atom!.subScript = script }
+    }
+
+    /// The atoms of `characters` in the current font, as if they had been read one by one.
+    private func styledList(of characters: String) -> MTMathList {
+        let list = MTMathAtomFactory.atomList(for: characters)
+        for atom in list.atoms { atom.fontStyle = currentFontStyle }
+        return list
+    }
+
+    private mutating func readRadical(degree: MTMathList?) -> MTRadical? {
+        guard let radicand = readRadicand() else { return nil }
+        let radical = MTRadical()
+        radical.degree = degree
+        radical.radicand = radicand
+        radical.fontStyle = currentFontStyle
+        return radical
+    }
+
+    /// What a `√` is over: a group, a number, one letter or, with its parentheses, `(x+1)`.
+    /// Nil where that is a guess, as in `√ab` or `√x²`.
+    private mutating func readRadicand() -> MTMathList? {
+        while hasCharacters, string[currentCharIndex].isWhitespace { currentCharIndex = string.index(after: currentCharIndex) }
+        guard hasCharacters else { return nil }
+        if string[currentCharIndex] == "{" { return buildInternal(true) }
+        if string[currentCharIndex] == "(" { return readParentheses() }
+        let rest = string[currentCharIndex...]
+        var radicand = rest.prefix { $0.isNumber && $0.isASCII }
+        /// `π`, which `atomList(for:)` doesn't know.
+        var sign: MTMathAtom?
+        if radicand.isEmpty, let letter = rest.first, letter.isLetter {
+            sign = letter.isASCII ? nil : MTMathAtomFactory.atom(forSign: letter)
+            if letter.isASCII || sign != nil { radicand = rest.prefix(1) }
+        }
+        guard !radicand.isEmpty else { return nil }
+        if radicand.endIndex < string.endIndex {
+            let next = string[radicand.endIndex]
+            guard !next.isLetter, !next.isNumber, !".'′″‴!√".contains(next) else { return nil }
+            // `10\,000` and `0{,}25`.
+            if radicand.last!.isNumber, next == "{" || (next == "\\" && string[radicand.endIndex...].dropFirst().first?.isLetter != true) { return nil }
+            // A script may stand after a space, and `0,25` or `1 000` be one number.
+            let rest = string[radicand.endIndex...].drop { Self.isSkipped($0) || $0 == "," }
+            if let after = rest.first, "^_".contains(after) || scriptKind(of: after) != nil || (radicand.last!.isNumber && after.isNumber) {
+                return nil
+            }
+        }
+        currentCharIndex = radicand.endIndex
+        guard let sign else { return styledList(of: String(radicand)) }
+        sign.fontStyle = currentFontStyle
+        return MTMathList(atom: sign)
+    }
+
+    /// `(x+1)` with its parentheses. Nil where they don't balance, or where a script or a `!` that follows
+    /// could belong to the root or to what is in it.
+    private mutating func readParentheses() -> MTMathList? {
+        var depth = 0
+        let isLast: (Character) -> Bool = { char in
+            depth += char == "(" ? 1 : char == ")" ? -1 : 0
+            return depth == 0
+        }
+        guard let last = string[currentCharIndex...].firstIndex(where: isLast) else { return nil }
+        let end = string.index(after: last)
+        if let after = string[end...].first(where: { !Self.isSkipped($0) }), "^_'′″‴!".contains(after) || scriptKind(of: after) != nil {
+            return nil
+        }
+        let inside = String(string[currentCharIndex..<end])
+        // Each level reads all that is in it once more.
+        guard inside.utf8.count * listDepth * listDepth <= Self.maximumWork else { return nil }
+        // Cells and rows of a table around the root.
+        guard !inside.contains("&"), !inside.contains("\\\\") else { return nil }
+        var builder = MTMathListBuilder(string: inside)
+        builder.currentFontStyle = currentFontStyle
+        builder.listDepth = listDepth
+        let list = builder.buildInternal(false)
+        deepestList = max(deepestList, builder.deepestList)
+        guard builder.error == nil else { return nil }
+        currentCharIndex = end
+        return list
+    }
+
+    /// Whether the character just read follows a digit, and the end or a closing brace follows it: as a
+    /// comment it would take the brace along.
+    private func endsNumber() -> Bool {
+        let rest = string[currentCharIndex...].drop { $0.isWhitespace && !$0.isNewline }
+        guard rest.first == "}" || rest.allSatisfy(\.isWhitespace) else { return false }
+        let last = string[..<string.index(before: currentCharIndex)].last { !$0.isWhitespace }
+        return last.map { $0.isASCII && $0.isNumber } ?? false
+    }
+
+    /// Whether the character just read is the last of its line, with another line after it, and follows no number.
+    private func endsLine() -> Bool {
+        let last = string[..<string.index(before: currentCharIndex)].last { !$0.isWhitespace }
+        return string[currentCharIndex...].first { !$0.isWhitespace || $0.isNewline }?.isNewline == true && last?.isNumber != true
+    }
+
+    /// A space or a mark with no picture, such as a joiner: leaving it out loses nothing.
+    private static func isInvisible(_ char: Character) -> Bool {
+        char.isWhitespace || char.unicodeScalars.allSatisfy {
+            $0.properties.isDefaultIgnorableCodePoint || $0.properties.generalCategory == .control
+        }
+    }
+
+    private static func isSkipped(_ char: Character) -> Bool { char == "~" || isInvisible(char) }
+
+    /// Whether some font can have `char`: not one that is private or not assigned, which shows as a box.
+    private static func hasPicture(_ char: Character) -> Bool {
+        char.unicodeScalars.allSatisfy { ![.privateUse, .unassigned, .surrogate, .control].contains($0.properties.generalCategory) }
+            && char != "\u{FFFD}"
+    }
+
     public mutating func buildInternal(_ oneCharOnly: Bool) -> MTMathList? {
         self.buildInternal(oneCharOnly, stopChar: nil)
     }
@@ -192,12 +334,14 @@ public struct MTMathListBuilder {
             return nil
         }
         listDepth += 1
+        deepestList = max(deepestList, listDepth)
         defer { listDepth -= 1 }
         var prevAtom: MTMathAtom? = nil
         while self.hasCharacters {
             if error != nil { return nil } // If there is an error thus far then bail out.
             
             var atom: MTMathAtom? = nil
+            var style = currentFontStyle
             let char = self.getNextCharacter()
             
             if oneCharOnly {
@@ -315,15 +459,90 @@ public struct MTMathListBuilder {
                 // If spaces are allowed then spaces do not need escaping with a \ before being used.
                 atom = MTMathAtomFactory.atom(forLatexSymbol: " ")
             } else {
+                if let isSuper = scriptKind(of: char) {
+                    // `²` is `^{2}`, and `⁻¹` is `^{-1}`.
+                    guard !oneCharOnly else {
+                        self.setError(.invalidCharacter, message: "A script with nothing before it: \(char)")
+                        return nil
+                    }
+                    let start = string.index(before: currentCharIndex)
+                    let script = readScript(from: char, isSuper: isSuper)
+                    if isSuper, hasCharacters, string[currentCharIndex] == "√" {
+                        // `³√` is a cube root, but in `x²√y` and `∑ⁿ√x` the script belongs to what it touches.
+                        // `2³√x` can be either.
+                        let isFree = start == string.startIndex || string[string.index(before: start)].isWhitespace
+                            || [.relation, .binaryOperator, .open, .punctuation].contains(prevAtom?.type ?? .open)
+                        if !isFree, prevAtom?.type != .number {
+                            attach(script, isSuper: true, to: &prevAtom, in: list)
+                            continue
+                        }
+                        _ = getNextCharacter()
+                        guard isFree, let radical = readRadical(degree: script) else {
+                            self.setError(.invalidCharacter, message: "A root without a clear end")
+                            return nil
+                        }
+                        list.add(radical)
+                        prevAtom = radical
+                        continue
+                    }
+                    attach(script, isSuper: isSuper, to: &prevAtom, in: list)
+                    continue
+                }
                 atom = MTMathAtomFactory.atom(forCharacter: char)
                 if atom == nil {
-                    // Not a recognized character
-                    continue
+                    if char == "$", spacesAllowed || currentFontStyle != .defaultStyle {
+                        // Maths inside text: `\text{for all $x > 0$}`.
+                        let (textSpaces, textStyle) = (spacesAllowed, currentFontStyle)
+                        (spacesAllowed, currentFontStyle) = (false, .defaultStyle)
+                        let maths = buildInternal(false, stopChar: "$")
+                        (spacesAllowed, currentFontStyle) = (textSpaces, textStyle)
+                        guard let maths else { return nil }
+                        prevAtom = maths.atoms.last
+                        list.append(maths)
+                        if oneCharOnly { return list }
+                        continue
+                    } else if oneCharOnly, "−±∓".contains(char),
+                        case let rest = string[currentCharIndex...].drop(while: { Self.isSkipped($0) }), let next = rest.first,
+                        !"}^_&)],.+-=".contains(next) || (next == "." && rest.dropFirst().first?.isNumber == true) {
+                        // `10^−3` means more than the sign, which is all that `^` takes.
+                        atom = nil
+                    } else if char == "%", !spacesAllowed, endsLine() {
+                        // An empty comment, there to hide the line's end.
+                        continue
+                    } else if spacesAllowed, char == "~" {
+                        atom = MTMathAtomFactory.atom(forLatexSymbol: " ")
+                    } else if char == "\u{2064}" || "\u{2062}\u{2063}".contains(char),
+                        let next = string[currentCharIndex...].first(where: { !Self.isSkipped($0) }),
+                        char == "\u{2064}" || next.isNumber || next == "{" {
+                        // An invisible plus, times or comma: without it a sum would be a product, or two numbers one.
+                        atom = nil
+                    } else if Self.isSkipped(char) {
+                        continue
+                    } else if spacesAllowed, Self.hasPicture(char) {
+                        atom = MTMathAtom(type: .ordinary, value: String(char))
+                    } else if (char == "%" || char == "#"), endsNumber() {
+                        // `100%` for `100\%`: after a number and at the end it is only the sign.
+                        atom = MTMathAtomFactory.atom(forLatexSymbol: String(char))
+                    } else if let letter = MTMathAtomFactory.numberSets[char] {
+                        atom = MTMathAtomFactory.atom(forCharacter: letter)
+                        style = .blackboard
+                    } else if char == "√" {
+                        atom = readRadical(degree: nil)
+                    } else if let sign = MTMathAtomFactory.atom(forSign: char) {
+                        atom = sign
+                    } else if !char.isASCII, Self.hasPicture(char) {
+                        // `€` or `速度`: drawn with the system's fonts where this one has no glyph.
+                        atom = MTMathAtom(type: .ordinary, value: String(char))
+                    }
+                }
+                if atom == nil {
+                    self.setError(.invalidCharacter, message: "Unknown character: \(char)")
+                    return nil
                 }
             }
             
             assert(atom != nil, "Atom shouldn't be nil")
-            atom?.fontStyle = currentFontStyle
+            atom?.fontStyle = style
             list.add(atom)
             prevAtom = atom
             
