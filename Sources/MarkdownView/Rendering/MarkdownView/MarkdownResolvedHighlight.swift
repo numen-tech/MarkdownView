@@ -161,7 +161,7 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
     }
 
     /// A block's text as its nodes have it, with what the source writes between them where an equal
-    /// of a node's text can hide: code's fences and a link's destination.
+    /// of a node's text can hide: code's fences, a link's destination and its title.
     private struct ParsedText {
         var node: any Markup
         var source: String
@@ -188,6 +188,10 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
                 let destination = (markup as? Markdown.Link)?.destination ?? (markup as? Markdown.Image)?.source
                 if let destination, !destination.isEmpty, source.contains("](" + destination) {
                     bytes += Array(("](" + destination).utf8)
+                }
+                let title = (markup as? Markdown.Link)?.title ?? (markup as? Markdown.Image)?.title
+                if let title, !title.isEmpty, source.contains(title) {
+                    bytes += Array("\"\(title)\"".utf8)
                 }
                 if !(markup is any InlineMarkup) { bytes.append(UInt8(ascii: "\n")) }
             }
@@ -226,9 +230,13 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
     func sourceRun(of softBreak: SoftBreak) -> MarkdownSourceRun? {
         guard softBreak.indexInParent > 0,
               let previous = softBreak.parent?.child(at: softBreak.indexInParent - 1),
-              let before = byteRange(of: previous.range), before.overlaps(range)
+              let before = byteRange(of: previous.range),
+              range.lowerBound <= before.upperBound, before.upperBound < range.upperBound
         else { return nil }
         var leaf = previous
+        // cmark keeps an empty text where a line ends with a space behind another node.
+        while (leaf as? Markdown.Text)?.plainText.isEmpty == true, leaf.indexInParent > 0,
+              let earlier = leaf.parent?.child(at: leaf.indexInParent - 1) { leaf = earlier }
         while leaf.childCount > 0, let last = leaf.child(at: leaf.childCount - 1) { leaf = last }
         let stretches = (leaf as? Markdown.Text).map { self.stretches(of: $0) }
             ?? (leaf as? InlineCode).map { self.stretches(of: $0) } ?? []

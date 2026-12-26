@@ -39,6 +39,7 @@ struct MarkdownHighlightFocusTests {
         Case(name: "on a quote's lazy line", markdown: "> A\n`x`x`y`", word: "x`y", marks: []),
         Case(name: "a link and its definition", markdown: "[Docs][d]: read this\n\n[d]: https://a.b", word: "read", marks: ["read"]),
         Case(name: "a label its link repeats", markdown: "See [a.b](https://a.b) or `a.b`.", word: "a.b", marks: ["a.b"]),
+        Case(name: "a label its link's title repeats", markdown: "[Docs](https://a.b \"Docs\") here", word: "Docs", marks: ["Docs"]),
         Case(name: "equal texts", markdown: "**It's** \"so\", **it's** **it's** *so*.", word: "it's", marks: ["it\u{2019}s"]),
         Case(name: "only the spaces behind it in the sentence", markdown: "It's  \nnext", sentence: "  \nnext", word: "It's", marks: []),
         Case(name: "padded inline code", markdown: "Run `` a`b `` now.", word: "a`b", marks: ["a`b"]),
