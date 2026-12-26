@@ -63,7 +63,14 @@ public struct UnicodeSymbol {
 
 extension Character {
     
-    var utf32Char: UTF32Char { self.unicodeScalars.map { $0.value }.reduce(0, +) }
+    /// The sum of the scalars. One character can hold any number of them (`x` with 5,000 variation
+    /// selectors), so the sum stops at the largest value instead of overflowing.
+    var utf32Char: UTF32Char {
+        self.unicodeScalars.reduce(0) { sum, scalar in
+            let (next, overflow) = sum.addingReportingOverflow(scalar.value)
+            return overflow ? .max : next
+        }
+    }
     var isLowerEnglish : Bool { self >= "a" && self <= "z" }
     var isUpperEnglish : Bool { self >= "A" && self <= "Z" }
     var isNumber : Bool { self >= "0" && self <= "9" }

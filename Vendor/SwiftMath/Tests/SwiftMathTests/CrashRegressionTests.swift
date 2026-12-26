@@ -125,4 +125,13 @@ final class CrashRegressionTests: XCTestCase {
             XCTAssertNotNil(error, open)
         }
     }
+
+    // MARK: - A character of thousands of scalars
+
+    func testACharacterOfThousandsOfScalarsDoesNotOverflow() {
+        for scalar in ["\u{E0100}", "\u{0301}"] {
+            let latex = "x" + String(repeating: scalar, count: 5_000) + " + y"
+            XCTAssertNotNil(MTMathListBuilder.build(fromString: latex))
+        }
+    }
 }
