@@ -48,6 +48,8 @@ final class CrashRegressionTests: XCTestCase {
         "x = \\textcolor{red}{\\sqrt{2}}",
         "x = \\textcolor{red}{\\begin{matrix} a \\\\ b \\end{matrix}}",
         "x = \\textcolor{red}{}",
+        // Digits fused into one number keep their own type in the line's atoms.
+        "x = \\textcolor{red}{12}",
     ]
 
     func testColouredGroupWithoutLeadingTextTypesets() throws {

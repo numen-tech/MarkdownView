@@ -439,6 +439,21 @@ class MTTypesetter {
         return preprocessed
     }
     
+    /// The type the first laid-out atom of `list` counts as on the right of another one, or `nil` when
+    /// the list lays nothing out.
+    static func leadingType(of list: MTMathList?) -> MTMathAtomType? {
+        guard let atom = list?.atoms.first(where: { $0.type != .space && $0.type != .style }) else { return nil }
+        switch atom.type {
+            case .largeOperator, .binaryOperator, .relation, .open, .close, .punctuation, .fraction, .inner:
+                return atom.type
+            case .table:
+                return .inner
+            default:
+                // Rule 16: a radical, an accent, an over- or underline count as ordinary.
+                return .ordinary
+        }
+    }
+
     // returns the size of the font in this style
     static func getStyleSize(_ style:MTLineStyle, font:MTFont?) -> CGFloat {
         let original = font!.fontSize
@@ -523,9 +538,12 @@ class MTTypesetter {
                     display!.localTextColor = MTColor(fromHexString: colorAtom.colorString)
 
                     if prevNode != nil {
-                        let subDisplay: MTDisplay = display!.subDisplays[0]
-                        let subDisplayAtom = (subDisplay as? MTCTLineDisplay)!.atoms[0]
-                        let interElementSpace = self.getInterElementSpace(prevNode!.type, right:subDisplayAtom.type)
+                        // The space the first colored element would take without the color. It need not
+                        // be a line of characters: \textcolor{red}{\frac12} starts with a fraction, and
+                        // \textcolor{red}{} with nothing.
+                        let line = display!.subDisplays.first as? MTCTLineDisplay
+                        let first = MTTypesetter.leadingType(of: line?.atoms.first.map { MTMathList(atom: $0) } ?? colorAtom.innerList)
+                        let interElementSpace = first.map { self.getInterElementSpace(prevNode!.type, right:$0) } ?? 0
                         if currentLine.length > 0 {
                             if interElementSpace > 0 {
                                 // add a kerning of that space to the previous character
