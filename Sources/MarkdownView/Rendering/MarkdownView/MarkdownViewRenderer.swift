@@ -99,19 +99,22 @@ struct MarkdownViewRenderer: @preconcurrency MarkupVisitor {
         // numen fork: the runs inside the highlighted span get its background.
         let highlight = configuration.resolvedHighlight
         let highlightedRange = highlight?.highlightedRange(in: text.plainText, nodeRange: text.range)
+        let stretches = highlightedRange == nil
+            ? [] : highlight?.stretches(of: text) ?? []
 
         if mathContext != nil {
             return InlineMathOrText(
                 text: text.plainText,
                 highlight: highlightedRange == nil ? nil : highlight,
-                highlightedRange: highlightedRange
+                highlightedRange: highlightedRange,
+                stretches: stretches
             )
             .makeBody(mathContext: mathContext)
         }
 
         if let highlight, let highlightedRange {
             return MarkdownNodeView(
-                highlight.attributed(text.plainText, highlightedRange: highlightedRange)
+                highlight.attributed(text.plainText, highlightedRange: highlightedRange, stretches: stretches)
             )
         }
         return MarkdownNodeView(text.plainText)
@@ -147,7 +150,11 @@ struct MarkdownViewRenderer: @preconcurrency MarkupVisitor {
         // numen fork (gemma4-qat#3123): the line ends here, as at a hard break. It carries no
         // highlight: a background on a line's end could be drawn to the edge of the text.
         if configuration.preservesSoftBreaks {
-            return MarkdownNodeView(softBreak.followsLineBreakTag ? "" : "\n")
+            if softBreak.followsLineBreakTag { return MarkdownNodeView("") }
+            var lineEnd = AttributedString("\n")
+            lineEnd[AttributeScopes.MarkdownViewAttributeScope.SourceRunAttribute.self] =
+                configuration.resolvedHighlight?.sourceRun(of: softBreak)
+            return MarkdownNodeView(lineEnd)
         }
         // numen fork: a span running across the line break keeps its highlight unbroken.
         // swift-markdown gives a soft break no range, so its neighbours bound it.
@@ -177,14 +184,19 @@ struct MarkdownViewRenderer: @preconcurrency MarkupVisitor {
     func visitInlineCode(_ inlineCode: InlineCode) -> MarkdownNodeView {
         let tintColor = configuration.tintColors[.inlineCodeBlock, default: .accentColor]
         var attributedString = AttributedString(stringLiteral: inlineCode.code)
+        // numen fork: an inline code span the highlighted span touches is highlighted whole.
+        let highlight = configuration.resolvedHighlight.flatMap { $0.overlaps(inlineCode.range) ? $0 : nil }
+        if let highlight {
+            let code = inlineCode.code
+            attributedString = highlight.attributed(
+                code, highlightedRange: code.startIndex..<code.endIndex,
+                stretches: highlight.stretches(of: inlineCode)
+            )
+        }
         attributedString.foregroundColor = tintColor
-        attributedString.backgroundColor = tintColor.opacity(0.1)
+        attributedString.backgroundColor = highlight?.color ?? tintColor.opacity(0.1)
         // numen fork (gemma4-qat#1765): code reads left to right inside right-to-left prose.
         attributedString[AttributeScopes.MarkdownViewAttributeScope.IsolatesLeftToRightAttribute.self] = true
-        // numen fork: an inline code span the highlighted span touches is highlighted whole.
-        if let highlight = configuration.resolvedHighlight, highlight.overlaps(inlineCode.range) {
-            attributedString.backgroundColor = highlight.color
-        }
         return MarkdownNodeView(attributedString)
     }
     

@@ -14,6 +14,8 @@ public struct MarkdownView: View {
     @Environment(\.markdownMathContext) private var mathContext
     @Environment(\.markdownElementRenderers) private var elementRenderers
     @Environment(\.markdownFontGroup) private var fonts
+    /// numen fork: only a focus needs to know where the highlighted text came from.
+    @Environment(\.markdownHighlightFocus) private var highlightFocus
     /// numen fork: a highlight step re-runs `body` with the same text; skip the re-parse.
     @State private var parseCache = MarkdownParseCache()
 
@@ -41,7 +43,7 @@ public struct MarkdownView: View {
         )
         
         MarkdownViewRenderer(
-            configuration: configuration.resolvingHighlight(against: parseResult),
+            configuration: configuration.resolvingHighlight(against: parseResult, tracksSource: highlightFocus != nil),
             mathContext: parseResult.mathContext,
             elementRenderers: elementRenderers
         )

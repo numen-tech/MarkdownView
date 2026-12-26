@@ -14,11 +14,12 @@ struct InlineMathOrText {
     /// numen fork: the highlight and the part of `text` it covers (both nil when none).
     var highlight: MarkdownResolvedHighlight? = nil
     var highlightedRange: Range<String.Index>? = nil
+    var stretches: [MarkdownResolvedHighlight.Stretch] = []
 
     private func textNode(_ bounds: Range<String.Index>) -> MarkdownNodeView {
         guard let highlight else { return MarkdownNodeView(String(text[bounds])) }
         return MarkdownNodeView(
-            highlight.attributed(text, bounds: bounds, highlightedRange: highlightedRange)
+            highlight.attributed(text, bounds: bounds, highlightedRange: highlightedRange, stretches: stretches)
         )
     }
 

@@ -41,12 +41,20 @@ public enum MathFont: String, CaseIterable, Identifiable {
             case .firaFont:         "Fira Math"
             case .notoSansFont:     "Noto Sans Math"
             case .libertinusFont:   "Libertinus Math"
-            case .garamondFont:     "Garamond Math"
+            case .garamondFont:     "Garamond-Math"
             case .leteSansFont:     "Lete Sans Math"
         }
     }
 	
-    var fontName: String { self.rawValue }
+    /// The font's PostScript name. The raw value is the name of its file, and three fonts differ in it.
+    var fontName: String {
+        switch self {
+            case .latinModernFont:  "LatinModernMath-Regular"
+            case .xitsFont:         "XITSMath"
+            case .termesFont:       "TeXGyreTermesMath-Regular"
+            default:                rawValue
+        }
+    }
 	
     public func cgFont() -> CGFont {
         BundleManager.manager.obtainCGFont(font: self)
