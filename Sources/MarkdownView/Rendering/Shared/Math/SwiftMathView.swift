@@ -40,35 +40,19 @@ struct SwiftMathView: View {
         MTColor(colorScheme == .dark ? Color.white : Color.black)
     }
     
-    /// Whether SwiftMath draws anything of `equation`. One it can't read, or one with nothing to draw but
-    /// characters it skips (`∞`, `%`), shows as written.
+    /// Whether SwiftMath can read all of `equation`. One it can't read, or one with a character it doesn't
+    /// know, shows as written: left out, the character would change what the formula says.
     nonisolated static func canRead(_ equation: String) -> Bool {
-        guard let list = MTMathListBuilder.build(fromString: equation) else { return false }
-        return draws(list) || equation.allSatisfy { ($0.isASCII && !"%#$".contains($0)) || $0.isWhitespace }
+        MTMathListBuilder.build(fromString: equation) != nil
     }
 
-    /// Whether anything in `list` is more than a space, a style or a colour.
-    nonisolated private static func draws(_ list: MTMathList?) -> Bool {
-        (list?.atoms ?? []).contains { atom in
-            switch atom {
-            case is MTMathSpace, is MTMathStyle: false
-            case let color as MTMathColor: draws(color.innerList)
-            case let color as MTMathTextColor: draws(color.innerList)
-            case let box as MTMathColorbox: draws(box.innerList)
-            case let table as MTMathTable: table.cells.joined().contains { draws($0) }
-            case let inner as MTInner:
-                draws(inner.innerList) || draws(inner.superScript) || draws(inner.subScript)
-                    || !(inner.leftBoundary?.nucleus ?? "").isEmpty || !(inner.rightBoundary?.nucleus ?? "").isEmpty
-            // A space in a text, and what scripts with nothing before them hang on.
-            case _ where atom.type == .ordinary && atom.nucleus.allSatisfy(\.isWhitespace):
-                draws(atom.superScript) || draws(atom.subScript)
-            default: true
-            }
-        }
+    /// The source as a formula that isn't drawn shows it. A very long one is cut.
+    nonisolated static func source(_ latex: String) -> String {
+        latex.count > 2000 ? latex.prefix(2000) + "…" : latex
     }
 
-    /// Whether `equation` is too large for a view, whose picture is kept in memory: 4 million square points
-    /// are about 150 MB on an iPhone. A delimiter is as tall as what it is around on both sides of the axis, so
+    /// Whether `equation` is too large for a view, whose picture is kept in memory: 1 million square points
+    /// are about 35 MB on an iPhone. A delimiter is as tall as what it is around on both sides of the axis, so
     /// `\left(\frac{1}{…}\right)` doubles with each level and gets there in a dozen.
     @MainActor static func isRunaway(_ equation: String, fontSize: CGFloat, labelMode: MTMathUILabelMode) -> Bool {
         // At a text size nothing this short gets there, and measuring sets the formula once more.
@@ -82,7 +66,7 @@ struct SwiftMathView: View {
         #else
         let size = label.fittingSize
         #endif
-        return size.width * size.height > 4_000_000
+        return size.width * size.height > 1_000_000
     }
 
     var body: some View {
@@ -90,7 +74,7 @@ struct SwiftMathView: View {
         if Self.canRead(equation), !Self.isRunaway(equation, fontSize: font.asPlatformFont.pointSize, labelMode: labelMode) {
             math(equation)
         } else {
-            Text(verbatim: latex)
+            Text(verbatim: Self.source(latex))
                 .font(.system(size: font.asPlatformFont.pointSize, design: .monospaced))
         }
     }
