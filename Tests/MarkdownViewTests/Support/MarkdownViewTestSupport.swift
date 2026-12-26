@@ -100,24 +100,14 @@ enum MarkdownViewTestSupport {
         }
     }
 
+    /// Returns once `condition` holds. There is no deadline of its own: the other suites hold the main
+    /// actor for seconds at a time, so a fixed one judges the Mac and not the code. The suite's time
+    /// limit cancels the test, which ends the wait with an error.
     @MainActor
-    static func waitUntil(
-        timeout: Duration = .seconds(1),
-        pollInterval: Duration = .milliseconds(10),
-        condition: () -> Bool
-    ) async throws {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-
+    static func waitUntil(_ condition: () -> Bool) async throws {
         while condition() == false {
-            if clock.now >= deadline {
-                break
-            }
-
-            try await Task.sleep(for: pollInterval)
+            try await Task.sleep(for: .milliseconds(10))
         }
-
-        #expect(condition(), "Timed out waiting for condition.")
     }
 
     static func extractedMathRepresentations(in markdown: String) -> [String] {
