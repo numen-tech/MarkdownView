@@ -1521,6 +1521,11 @@ class MTTypesetter {
             return false
         }
         let innerAtom = accent.innerList!.atoms[0]
+        if innerAtom is MTAccent {
+            // Its nucleus is the mark, not the character under it. The class tells, not the type: laying
+            // an accent out makes it an .ordinary atom.
+            return false
+        }
         if innerAtom.nucleus.count != 1 {
             // A complex atom, not a simple char.
             return false
