@@ -75,6 +75,13 @@ public struct MTMathListBuilder {
     
     /** Contains any error that occurred during parsing. */
     var error:NSError?
+
+    /// How many lists deep the parser is, and the deepest it goes. Parsing, finalizing and typesetting all
+    /// recurse with the formula, and overflowing the stack ends the process. An iPhone's main thread has 1 MB;
+    /// 100 nested matrices, the costliest, take half of it in a release build. The formula itself is one
+    /// list, so 49 nested `\frac{}{}` or 99 nested `\left( \right)` are read.
+    private var listDepth = 0
+    static let maximumListDepth = 100
     
     // MARK: - Character-handling routines
     
@@ -180,6 +187,12 @@ public struct MTMathListBuilder {
     public mutating func buildInternal(_ oneCharOnly: Bool, stopChar stop: Character?) -> MTMathList? {
         let list = MTMathList()
         assert(!(oneCharOnly && stop != nil), "Cannot set both oneCharOnly and stopChar.")
+        guard listDepth < Self.maximumListDepth else {
+            self.setError(.internalError, message: "Nested too deeply")
+            return nil
+        }
+        listDepth += 1
+        defer { listDepth -= 1 }
         var prevAtom: MTMathAtom? = nil
         while self.hasCharacters {
             if error != nil { return nil } // If there is an error thus far then bail out.

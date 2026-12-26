@@ -73,4 +73,45 @@ final class CrashRegressionTests: XCTestCase {
         }
         XCTAssertGreaterThan(try width("x = \\textcolor{red}{3}"), try width("x\\textcolor{red}{3}"))
     }
+
+    // MARK: - Typesetting the same list twice
+
+    /// An accent over a single element with a script typesets its content twice. A table there was an
+    /// MTInner the second time.
+    func testATableIsStillATableTheSecondTime() throws {
+        let font = try XCTUnwrap(MTFontManager.fontManager.defaultFont)
+        let list = try XCTUnwrap(MTMathListBuilder.build(fromString: "\\begin{pmatrix} x \\\\ y \\end{pmatrix}"))
+        let first = try XCTUnwrap(MTTypesetter.createLineForMathList(list.finalized, font: font, style: .display, cramped: false))
+        let inner = try XCTUnwrap(list.finalized.atoms.compactMap { $0 as? MTInner }.first?.innerList)
+        _ = MTTypesetter.createLineForMathList(inner, font: font, style: .display, cramped: false)
+        XCTAssertEqual(inner.atoms.compactMap { $0 as? MTMathTable }.map(\.type), [.table])
+        let again = MTTypesetter.createLineForMathList(inner, font: font, style: .display, cramped: false)
+        XCTAssertNotNil(again)
+        XCTAssertGreaterThan(first.width, 0)
+    }
+
+    // MARK: - Optional arguments and depth
+
+    func testAClosingBraceInAnOptionalArgumentIsAnError() {
+        var error: NSError?
+        XCTAssertNil(MTMathListBuilder.build(fromString: "\\sqrt[}", error: &error))
+        XCTAssertEqual(error?.code, MTParseErrors.characterNotFound.rawValue)
+    }
+
+    /// Far deeper than any formula a person writes still parses; a runaway one is an error, not a stack
+    /// overflow.
+    func testRunawayNestingIsAnError() {
+        let groups = [
+            ("\\frac{1}{", "}"), ("\\sqrt{", "}"), ("x^{", "}"), ("\\hat{", "}"), ("{", "}"),
+            ("\\left(", "\\right)"), ("\\begin{matrix}", "\\end{matrix}"), ("\\textcolor{#F00}{", "}"),
+        ]
+        for (open, close) in groups {
+            func nested(_ n: Int) -> String { String(repeating: open, count: n) + "x" + String(repeating: close, count: n) }
+            var error: NSError?
+            XCTAssertNotNil(MTMathListBuilder.build(fromString: nested(40), error: &error), open)
+            XCTAssertNil(error, open)
+            XCTAssertNil(MTMathListBuilder.build(fromString: nested(5_000), error: &error), open)
+            XCTAssertNotNil(error, open)
+        }
+    }
 }
