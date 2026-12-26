@@ -11,6 +11,7 @@ extension AttributeScopes {
     struct MarkdownViewAttributeScope: AttributeScope {
         let isHTML: IsHTMLAttribute
         let isolatesLeftToRight: IsolatesLeftToRightAttribute
+        let sourceRun: SourceRunAttribute
     }
 }
 
@@ -33,5 +34,12 @@ extension AttributeScopes.MarkdownViewAttributeScope {
         static let name: String = "numenIsolatesLeftToRight"
 
         typealias Value = Bool
+    }
+
+    /// numen fork: where a highlighted run came from (`markdownHighlightFocus(_:)`).
+    enum SourceRunAttribute: AttributedStringKey {
+        static let name: String = "numenSourceRun"
+
+        typealias Value = MarkdownSourceRun
     }
 }

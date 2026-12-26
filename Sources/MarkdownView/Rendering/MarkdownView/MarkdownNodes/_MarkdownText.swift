@@ -21,17 +21,11 @@ struct _MarkdownText: View {
     }
 
     var body: some View {
-        Group {
-            // numen fork (gemma4-qat#1765): left-to-right runs isolated for display only.
-            if let attributedString {
-                Text(MarkdownBidiIsolation.isolated(
-                    Self.visibleText(input: text, rendered: attributedString),
-                    layoutDirection: layoutDirection
-                ))
-            } else {
-                Text(MarkdownBidiIsolation.isolated(text, layoutDirection: layoutDirection))
-            }
-        }
+        let visible = attributedString.map { Self.visibleText(input: text, rendered: $0) } ?? text
+        // numen fork (gemma4-qat#1765): left-to-right runs isolated for display only.
+        let displayed = MarkdownBidiIsolation.isolated(visible, layoutDirection: layoutDirection)
+        Text(displayed)
+            .modifier(MarkdownFocusMark(text: visible, displayed: displayed))
         .task(id: text) {
             var attributedString = text
             for run in text.runs.reversed() where (run.isHTML ?? false) {
@@ -68,7 +62,7 @@ struct _MarkdownText: View {
             // HTML (with the old highlight) until the new conversion lands, rather than flash
             // the raw tags.
             if input.runs.contains(where: { $0.isHTML ?? false }),
-               withoutBackgrounds(rendered.input) == withoutBackgrounds(input) {
+               withoutHighlight(rendered.input) == withoutHighlight(input) {
                 return rendered.output
             }
             return input
@@ -76,9 +70,10 @@ struct _MarkdownText: View {
         return rendered.output
     }
 
-    private static func withoutBackgrounds(_ text: AttributedString) -> AttributedString {
+    private static func withoutHighlight(_ text: AttributedString) -> AttributedString {
         var text = text
         text.backgroundColor = nil
+        text[AttributeScopes.MarkdownViewAttributeScope.SourceRunAttribute.self] = nil
         return text
     }
 
