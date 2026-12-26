@@ -101,6 +101,18 @@ final class CrashRegressionTests: XCTestCase {
         }
     }
 
+    // MARK: - Delimiters around delimiters
+
+    /// Each level doubles the height, so without a limit the delimiters took all the memory. With it each adds at most its own height.
+    func testNestedDelimitersStopGrowing() throws {
+        let font = try XCTUnwrap(MTFontManager.fontManager.defaultFont)
+        var latex = "x"
+        for _ in 0..<30 { latex = "\\left(\\frac{1}{\(latex)}\\right)" }
+        let list = try XCTUnwrap(MTMathListBuilder.build(fromString: latex))
+        let display = try XCTUnwrap(MTTypesetter.createLineForMathList(list, font: font, style: .display))
+        XCTAssertLessThan(display.ascent + display.descent, 30 * 16384)
+    }
+
     // MARK: - Optional arguments and depth
 
     func testAClosingBraceInAnOptionalArgumentIsAnError() {

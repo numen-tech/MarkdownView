@@ -1223,8 +1223,8 @@ class MTTypesetter {
     }
     
     func constructGlyphWithParts(_ parts:[GlyphPart], glyphHeight:CGFloat, glyphs:inout [NSNumber], offsets:inout [NSNumber], height:inout CGFloat) {
-        // Loop forever until the glyph height is valid
-        for numExtenders in 0..<Int.max {
+        // Any more extenders than the fewest that reach the height would do no better.
+        for numExtenders in self.fewestExtenders(for: parts, reaching: glyphHeight)... {
             var glyphsRv = [NSNumber]()
             var offsetsRv = [NSNumber]()
             
@@ -1285,6 +1285,45 @@ class MTTypesetter {
                 return;
             }
         }
+    }
+
+    /// The fewest repeats of the extenders in `parts` with which they can be spread over `glyphHeight`.
+    /// Found by halving, since a delimiter around a tall formula takes thousands.
+    private func fewestExtenders(for parts:[GlyphPart], reaching glyphHeight:CGFloat) -> Int {
+        let minDistance = styleFont.mathTable!.minConnectorOverlap
+        /// The most `constructGlyphWithParts` can stretch the parts to, summed the same way.
+        func maxHeight(_ numExtenders:Int) -> CGFloat? {
+            var prev:GlyphPart? = nil
+            var count = 0
+            var minOffset = CGFloat(0)
+            var maxDelta = CGFloat.greatestFiniteMagnitude
+            for part in parts {
+                for _ in 0 ..< (part.isExtender ? numExtenders : 1) {
+                    if let prev {
+                        let minOffsetDelta = prev.fullAdvance - min(prev.endConnectorLength, part.startConnectorLength)
+                        maxDelta = min(maxDelta, prev.fullAdvance - minDistance - minOffsetDelta)
+                        minOffset += minOffsetDelta
+                    }
+                    prev = part
+                    count += 1
+                }
+            }
+            guard let prev else { return nil }
+            let minHeight = minOffset + prev.fullAdvance
+            return max(minHeight, minHeight + maxDelta * CGFloat(count - 1))
+        }
+        func reaches(_ numExtenders:Int) -> Bool {
+            maxHeight(numExtenders).map { $0 >= glyphHeight } ?? false
+        }
+        // Every kind of joint is there from two repeats on, so only from there does each one add the same.
+        for numExtenders in 0...2 where reaches(numExtenders) { return numExtenders }
+        var low = 2, high = 4
+        while !reaches(high) { low = high; high *= 2 }
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if reaches(middle) { high = middle } else { low = middle }
+        }
+        return high
     }
     
     func findGlyphForCharacterAtIndex(_ index:String.Index, inString str:String) -> CGGlyph {
@@ -1384,6 +1423,9 @@ class MTTypesetter {
     // Delimiter shortfall from plain.tex
     static let kDelimiterFactor = CGFloat(901)
     static let kDelimiterShortfallPoints = CGFloat(5)
+    // TeX's own largest dimension. Each \left( \frac{1}{...} \right) around another doubles the height,
+    // so thirty of them would ask for delimiters of billions of points.
+    static let kMaxDelimiterHeight = CGFloat(16384)
     
     func makeLeftRight(_ inner: MTInner?) -> MTDisplay? {
         assert(inner!.leftBoundary != nil || inner!.rightBoundary != nil, "Inner should have a boundary to call this function");
@@ -1396,7 +1438,7 @@ class MTTypesetter {
         let d2 = 2 * delta - MTTypesetter.kDelimiterShortfallPoints;  // This represents a shortfall of 5pt
         // The size of the delimiter glyph should cover at least 90% of the formula or
         // be at most 5pt short.
-        let glyphHeight = max(d1, d2);
+        let glyphHeight = min(max(d1, d2), MTTypesetter.kMaxDelimiterHeight);
         
         var innerElements = [MTDisplay]()
         var position = CGPoint.zero
