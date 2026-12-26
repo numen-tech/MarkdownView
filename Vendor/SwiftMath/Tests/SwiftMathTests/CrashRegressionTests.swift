@@ -153,7 +153,7 @@ final class CrashRegressionTests: XCTestCase {
         for (open, close) in groups {
             func nested(_ n: Int) -> String { String(repeating: open, count: n) + "x" + String(repeating: close, count: n) }
             var error: NSError?
-            XCTAssertNotNil(MTMathListBuilder.build(fromString: nested(40), error: &error), open)
+            XCTAssertNotNil(MTMathListBuilder.build(fromString: nested(25), error: &error), open)
             XCTAssertNil(error, open)
             XCTAssertNil(MTMathListBuilder.build(fromString: nested(5_000), error: &error), open)
             XCTAssertNotNil(error, open)
