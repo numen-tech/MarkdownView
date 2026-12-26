@@ -40,7 +40,62 @@ struct SwiftMathView: View {
         MTColor(colorScheme == .dark ? Color.white : Color.black)
     }
     
+    /// Whether SwiftMath draws anything of `equation`. One it can't read, or one with nothing to draw but
+    /// characters it skips (`∞`, `%`), shows as written.
+    nonisolated static func canRead(_ equation: String) -> Bool {
+        guard let list = MTMathListBuilder.build(fromString: equation) else { return false }
+        return draws(list) || equation.allSatisfy { ($0.isASCII && !"%#$".contains($0)) || $0.isWhitespace }
+    }
+
+    /// Whether anything in `list` is more than a space, a style or a colour.
+    nonisolated private static func draws(_ list: MTMathList?) -> Bool {
+        (list?.atoms ?? []).contains { atom in
+            switch atom {
+            case is MTMathSpace, is MTMathStyle: false
+            case let color as MTMathColor: draws(color.innerList)
+            case let color as MTMathTextColor: draws(color.innerList)
+            case let box as MTMathColorbox: draws(box.innerList)
+            case let table as MTMathTable: table.cells.joined().contains { draws($0) }
+            case let inner as MTInner:
+                draws(inner.innerList) || draws(inner.superScript) || draws(inner.subScript)
+                    || !(inner.leftBoundary?.nucleus ?? "").isEmpty || !(inner.rightBoundary?.nucleus ?? "").isEmpty
+            // A space in a text, and what scripts with nothing before them hang on.
+            case _ where atom.type == .ordinary && atom.nucleus.allSatisfy(\.isWhitespace):
+                draws(atom.superScript) || draws(atom.subScript)
+            default: true
+            }
+        }
+    }
+
+    /// Whether `equation` is too large for a view, whose picture is kept in memory: 4 million square points
+    /// are about 150 MB on an iPhone. A delimiter is as tall as what it is around on both sides of the axis, so
+    /// `\left(\frac{1}{…}\right)` doubles with each level and gets there in a dozen.
+    @MainActor static func isRunaway(_ equation: String, fontSize: CGFloat, labelMode: MTMathUILabelMode) -> Bool {
+        // At a text size nothing this short gets there, and measuring sets the formula once more.
+        guard equation.utf8.count > 100 else { return false }
+        let label = MTMathUILabel()
+        label.fontSize = fontSize
+        label.labelMode = labelMode
+        label.latex = equation
+        #if canImport(UIKit)
+        let size = label.intrinsicContentSize
+        #else
+        let size = label.fittingSize
+        #endif
+        return size.width * size.height > 4_000_000
+    }
+
     var body: some View {
+        let equation = equation
+        if Self.canRead(equation), !Self.isRunaway(equation, fontSize: font.asPlatformFont.pointSize, labelMode: labelMode) {
+            math(equation)
+        } else {
+            Text(verbatim: latex)
+                .font(.system(size: font.asPlatformFont.pointSize, design: .monospaced))
+        }
+    }
+
+    private func math(_ equation: String) -> some View {
         SwiftMathPlatformView(
             equation: equation,
             fontSize: font.asPlatformFont.pointSize,
@@ -66,7 +121,9 @@ fileprivate struct SwiftMathPlatformView {
     
     @MainActor
     private func apply(to mathLabel: MTMathUILabel) {
-        mathLabel.latex = equation
+        // Setting it parses it, which `canRead` has already done for this update. By its bytes: `==` takes
+        // the Kelvin sign for a K, and SwiftMath draws only the K.
+        if !mathLabel.latex.utf8.elementsEqual(equation.utf8) { mathLabel.latex = equation }
         mathLabel.fontSize = fontSize
         mathLabel.labelMode = labelMode
         mathLabel.textAlignment = textAlignment
