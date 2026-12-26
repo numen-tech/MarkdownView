@@ -14,6 +14,8 @@ let package = Package(
     ],
     products: [
         .library(name: "MarkdownView", targets: ["MarkdownView"]),
+        // The copy the formulas are drawn with, for an app that draws some itself.
+        .library(name: "SwiftMath", targets: ["SwiftMath"]),
     ],
     traits: [
         "LaTeX",
@@ -22,7 +24,6 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-markdown.git", from: "0.8.0"),
         .package(url: "https://github.com/raspu/Highlightr.git", from: "2.3.0"),
-        .package(url: "https://github.com/mgriebling/SwiftMath.git", from: "1.7.3"),
         .package(url: "https://github.com/LiYanan2004/RichText.git", from: "1.0.0"),
     ],
     targets: [
@@ -38,9 +39,8 @@ let package = Package(
                     package: "Highlightr",
                     condition: .when(platforms: [.iOS, .macOS])
                 ),
-                .product(
+                .target(
                     name: "SwiftMath",
-                    package: "SwiftMath",
                     condition: .when(platforms: [.iOS, .macOS], traits: ["LaTeX"])
                 ),
                 .product(
@@ -55,6 +55,19 @@ let package = Package(
                     .when(platforms: [.iOS, .macOS], traits: ["LaTeX"])
                 ),
             ]
+        ),
+        // SwiftMath 1.7.3 with crash fixes (Vendor/SwiftMath/README.md).
+        .target(
+            name: "SwiftMath",
+            path: "Vendor/SwiftMath/Sources/SwiftMath",
+            resources: [.copy("mathFonts.bundle")],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "SwiftMathTests",
+            dependencies: ["SwiftMath"],
+            path: "Vendor/SwiftMath/Tests/SwiftMathTests",
+            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
             name: "MarkdownViewTests",
