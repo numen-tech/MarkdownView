@@ -17,16 +17,28 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
     var processedText: String
     /// The UTF-8 offset where each line of `processedText` starts; index 0 is line 1.
     var lineStarts: [Int]
+    /// The formulas the preprocessor replaced, in order: what leads an offset into `processedText`
+    /// back to the source (`sourceOffset(ofProcessed:)`).
+    var replacements: [Replacement]
+
+    /// One formula: its placeholder in the processed text and the source it stands for (UTF-8).
+    struct Replacement: Hashable, Sendable {
+        var processed: Range<Int>
+        var source: Range<Int>
+    }
 
     init?(_ span: MarkdownHighlightedSpan, parseResult: MarkdownParseResult) {
         let processedText = parseResult.processedSnapshot.text
+        let sourceText = parseResult.sourceSnapshot.text
+        let (replacements, isComplete) = Self.replacements(
+            sourceText: sourceText, processedText: processedText, mathContext: parseResult.mathContext
+        )
         guard let range = Self.processedRange(
-            for: span.range,
-            sourceText: parseResult.sourceSnapshot.text,
-            processedText: processedText,
-            mathContext: parseResult.mathContext
+            for: span.range, sourceCount: sourceText.utf8.count, processedCount: processedText.utf8.count,
+            replacements: replacements, isComplete: isComplete
         ), !range.isEmpty else { return nil }
         self.range = range
+        self.replacements = replacements
         self.color = span.color
         self.processedText = processedText
         self.lineStarts = Self.lineStarts(of: processedText)
@@ -66,34 +78,87 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
         let upper = min(nodeBytes.upperBound, range.upperBound)
         guard lower < upper else { return nil }
         let start = Self.characterBoundary(
-            in: plainText, utf8Offset: lower - nodeBytes.lowerBound, roundingUp: false
+            in: plainText[...], utf8Offset: lower - nodeBytes.lowerBound, roundingUp: false
         )
         let end = Self.characterBoundary(
-            in: plainText, utf8Offset: upper - nodeBytes.lowerBound, roundingUp: true
+            in: plainText[...], utf8Offset: upper - nodeBytes.lowerBound, roundingUp: true
         )
         return start < end ? start..<end : nil
     }
 
     /// The part of `plainText` the span covers when the node differs from its source only by
-    /// cmark's smart punctuation (`'` and `"` curled, `--` and `---` as dashes, `...` as an
-    /// ellipsis), which is on in `MarkdownView`'s parse: each character is matched to the source
-    /// bytes it came from, so a sentence in a paragraph with an apostrophe is still exact instead of
-    /// the whole node. Nil when the node differs in any other way (escapes, entities, a column
-    /// cmark misreports): the caller takes the whole node.
+    /// cmark's smart punctuation (`punctuationStretches`), so a sentence in a paragraph with an
+    /// apostrophe is still exact instead of the whole node. Nil when the node differs in any other
+    /// way: the caller takes the whole node.
     func smartPunctuationRange(in plainText: String, reported: Range<Int>) -> Range<String.Index>? {
+        guard let stretches = punctuationStretches(in: plainText, reported: reported) else { return nil }
+        let covered = stretches.compactMap { stretch -> Range<String.Index>? in
+            guard stretch.processed.overlaps(range) else { return nil }
+            guard stretch.isVerbatim else { return stretch.text }
+            let text = plainText[stretch.text]
+            let start = stretch.processed.lowerBound
+            return Self.characterBoundary(in: text, utf8Offset: range.lowerBound - start, roundingUp: false)
+                ..< Self.characterBoundary(in: text, utf8Offset: range.upperBound - start, roundingUp: true)
+        }
+        guard let first = covered.first, let last = covered.last, first.lowerBound < last.upperBound else { return nil }
+        return first.lowerBound..<last.upperBound
+    }
+
+    /// A stretch of a node's text and the bytes of `processedText` it came from.
+    struct Stretch: Hashable, Sendable {
+        var text: Range<String.Index>
+        var processed: Range<Int>
+        /// The bytes are the text; false for a character smart punctuation wrote, which stands for
+        /// all of them.
+        var isVerbatim: Bool
+    }
+
+    /// The stretches of a text node that can be led back to its source, in order: all of a verbatim
+    /// node or one that differs by smart punctuation, none of any other (escapes, entities).
+    func stretches(of plainText: String, nodeRange: SourceRange?) -> [Stretch] {
+        guard !plainText.isEmpty, let reported = byteRange(of: nodeRange) else { return [] }
+        if let bytes = verbatim(plainText, in: reported) {
+            return [Stretch(text: plainText.startIndex..<plainText.endIndex, processed: bytes, isVerbatim: true)]
+        }
+        return punctuationStretches(in: plainText, reported: reported) ?? []
+    }
+
+    /// The stretch of an inline code span: the code between its backticks (and the one space they
+    /// may hold), none when the source writes it otherwise (a line break in it).
+    func stretches(ofCode code: String, nodeRange: SourceRange?) -> [Stretch] {
+        guard !code.isEmpty, let reported = byteRange(of: nodeRange) else { return [] }
+        let utf8 = processedText.utf8
+        let bytes = Array(utf8.dropFirst(reported.lowerBound).prefix(reported.count))
+        let fence = bytes.prefix { $0 == UInt8(ascii: "`") }.count
+        for start in [fence, fence + 1] where bytes.dropFirst(start).starts(with: code.utf8) {
+            let rest = bytes.dropFirst(start + code.utf8.count)
+            guard rest.allSatisfy({ $0 == UInt8(ascii: "`") || $0 == UInt8(ascii: " ") }) else { continue }
+            let lower = reported.lowerBound + start
+            return [Stretch(
+                text: code.startIndex..<code.endIndex, processed: lower..<(lower + code.utf8.count), isVerbatim: true
+            )]
+        }
+        return []
+    }
+
+    /// The stretches of a node that differs from its source only by cmark's smart punctuation (`'`
+    /// and `"` curled, `--` and `---` as dashes, `...` as an ellipsis), which is on in
+    /// `MarkdownView`'s parse: each character is matched to the source bytes it came from. Nil when
+    /// the node differs in any other way (escapes, entities, a column cmark misreports).
+    private func punctuationStretches(in plainText: String, reported: Range<Int>) -> [Stretch]? {
         let utf8 = processedText.utf8
         guard reported.upperBound <= utf8.count else { return nil }
         let source = Array(utf8[utf8.index(utf8.startIndex, offsetBy: reported.lowerBound)..<utf8.index(utf8.startIndex, offsetBy: reported.upperBound)])
         var cursor = 0
-        var first: String.Index?
-        var last: String.Index?
+        var stretches: [Stretch] = []
         for index in plainText.indices {
             let character = plainText[index]
-            let start = reported.lowerBound + cursor
             let literal = Array(String(character).utf8)
             var matched: Int?
+            var isVerbatim = false
             if source.count - cursor >= literal.count, source[cursor..<(cursor + literal.count)].elementsEqual(literal) {
                 matched = literal.count
+                isVerbatim = true
             } else if let candidates = Self.smartPunctuation[character] {
                 matched = candidates.first { candidate in
                     source.count - cursor >= candidate.count
@@ -101,16 +166,19 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
                 }?.count
             }
             guard let matched else { return nil }
+            let end = plainText.index(after: index)
+            let processed = (reported.lowerBound + cursor)..<(reported.lowerBound + cursor + matched)
             cursor += matched
-            if start < range.upperBound, reported.lowerBound + cursor > range.lowerBound {
-                if first == nil { first = index }
-                last = plainText.index(after: index)
+            if isVerbatim, let last = stretches.last, last.isVerbatim {
+                stretches[stretches.count - 1].text = last.text.lowerBound..<end
+                stretches[stretches.count - 1].processed = last.processed.lowerBound..<processed.upperBound
+            } else {
+                stretches.append(Stretch(text: index..<end, processed: processed, isVerbatim: isVerbatim))
             }
         }
         // Only a hard break's trailing spaces may follow the text.
         guard source[cursor...].allSatisfy({ $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") }) else { return nil }
-        guard let first, let last, first < last else { return nil }
-        return first..<last
+        return stretches
     }
 
     /// What cmark's smart punctuation writes for the ASCII it replaces.
@@ -143,24 +211,36 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
         return reported.lowerBound..<(reported.lowerBound + count)
     }
 
-    /// `text` with ``color`` as the background of `highlightedRange` clamped to `bounds`.
+    /// `text` with ``color`` as the background of `highlightedRange` clamped to `bounds`, and each of
+    /// `stretches` inside it tagged with the source it came from (`MarkdownSourceRun`), which
+    /// `markdownHighlightFocus(_:)` finds a word by.
     func attributed(
         _ text: String,
         bounds: Range<String.Index>? = nil,
-        highlightedRange: Range<String.Index>?
+        highlightedRange: Range<String.Index>?,
+        stretches: [Stretch] = []
     ) -> AttributedString {
         let bounds = bounds ?? text.startIndex..<text.endIndex
         var attributed = AttributedString(text[bounds])
-        guard let highlightedRange,
-              highlightedRange.overlaps(bounds) else { return attributed }
-        let lower = max(highlightedRange.lowerBound, bounds.lowerBound)
-        let upper = min(highlightedRange.upperBound, bounds.upperBound)
-        let characters = attributed.characters
-        let start = characters.index(
-            characters.startIndex, offsetBy: text[bounds.lowerBound..<lower].count
-        )
-        let end = characters.index(start, offsetBy: text[lower..<upper].count)
-        attributed[start..<end].backgroundColor = color
+        guard let highlighted = highlightedRange?.clamped(to: bounds), !highlighted.isEmpty else { return attributed }
+        func attributedRange(_ range: Range<String.Index>) -> Range<AttributedString.Index> {
+            let characters = attributed.characters
+            let start = characters.index(characters.startIndex, offsetBy: text[bounds.lowerBound..<range.lowerBound].count)
+            return start..<characters.index(start, offsetBy: text[range].count)
+        }
+        attributed[attributedRange(highlighted)].backgroundColor = color
+        for stretch in stretches {
+            let piece = stretch.text.clamped(to: highlighted)
+            guard !piece.isEmpty else { continue }
+            var processed = stretch.processed
+            if stretch.isVerbatim {
+                let lower = processed.lowerBound + text.utf8.distance(from: stretch.text.lowerBound, to: piece.lowerBound)
+                processed = lower..<(lower + text[piece].utf8.count)
+            }
+            let start = sourceOffset(ofProcessed: processed.lowerBound)
+            attributed[attributedRange(piece)][AttributeScopes.MarkdownViewAttributeScope.SourceRunAttribute.self] =
+                MarkdownSourceRun(range: start..<(start + processed.count), isVerbatim: stretch.isVerbatim)
+        }
         return attributed
     }
 
@@ -195,29 +275,25 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
         return starts
     }
 
-    /// Maps UTF-8 offsets into the source text onto the processed text. Unchanged stretches map
-    /// 1:1; a bound inside a math replacement snaps outward to its placeholder. Returns nil when
-    /// the placeholders do not line up with the source (never expected).
-    static func processedRange(
-        for sourceRange: Range<Int>,
+    /// Where an offset into `processedText` that lies in no placeholder is in the source text.
+    func sourceOffset(ofProcessed offset: Int) -> Int {
+        guard let before = replacements.last(where: { $0.processed.upperBound <= offset }) else { return offset }
+        return before.source.upperBound + (offset - before.processed.upperBound)
+    }
+
+    /// The formulas `processedText` holds placeholders for, in order. Not complete when one does not
+    /// line up with the source (a literal copy of a formula's placeholder): the ones before it stand.
+    static func replacements(
         sourceText: String,
         processedText: String,
         mathContext: MarkdownMathContext?
-    ) -> Range<Int>? {
+    ) -> (replacements: [Replacement], isComplete: Bool) {
         let sourceUTF8 = sourceText.utf8
         let processedUTF8 = processedText.utf8
-        let lowerBound = min(max(sourceRange.lowerBound, 0), sourceUTF8.count)
-        let upperBound = min(max(sourceRange.upperBound, lowerBound), sourceUTF8.count)
-        // An empty span stays empty: snapping bounds out to a formula would grow it.
-        guard lowerBound < upperBound else { return lowerBound..<lowerBound }
-        guard !sourceUTF8.elementsEqual(processedUTF8), let mathContext else {
-            return lowerBound..<upperBound
-        }
+        guard !sourceUTF8.elementsEqual(processedUTF8), let mathContext else { return ([], true) }
 
-        var sourceCursor = 0
-        var processedCursor = 0
-        var lower: Int?
-        var upper: Int?
+        var replacements: [Replacement] = []
+        var cursor = (source: 0, processed: 0)
         for segment in MarkdownMathPreprocessor.placeholderSegments(in: processedText) {
             let match = segment.match
             let storage = match.kind == .inline
@@ -232,42 +308,63 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
             let placeholderEnd = processedUTF8.distance(
                 from: processedUTF8.startIndex, to: segment.range.upperBound
             )
-            let mathStart = sourceCursor + (placeholderStart - processedCursor)
+            let mathStart = cursor.source + (placeholderStart - cursor.processed)
             let mathEnd = mathStart + matchedText.utf8.count
-            guard placeholderStart >= processedCursor, mathEnd <= sourceUTF8.count else {
-                return nil
+            guard placeholderStart >= cursor.processed, mathEnd <= sourceUTF8.count else {
+                return (replacements, false)
             }
             let mathStartIndex = sourceUTF8.index(sourceUTF8.startIndex, offsetBy: mathStart)
             let mathEndIndex = sourceUTF8.index(sourceUTF8.startIndex, offsetBy: mathEnd)
             guard sourceUTF8[mathStartIndex..<mathEndIndex].elementsEqual(matchedText.utf8) else {
-                return nil
+                return (replacements, false)
             }
+            replacements.append(
+                Replacement(processed: placeholderStart..<placeholderEnd, source: mathStart..<mathEnd)
+            )
+            cursor = (mathEnd, placeholderEnd)
+        }
+        return (replacements, true)
+    }
 
-            if lower == nil, lowerBound < mathEnd {
-                lower = lowerBound <= mathStart
-                    ? processedCursor + (lowerBound - sourceCursor)
-                    : placeholderStart
+    /// Maps UTF-8 offsets into the source text onto the processed text. Unchanged stretches map
+    /// 1:1; a bound inside a math replacement snaps outward to its placeholder. Nil for a range that
+    /// ends after the last formula that lines up when a later one does not.
+    static func processedRange(
+        for sourceRange: Range<Int>,
+        sourceCount: Int,
+        processedCount: Int,
+        replacements: [Replacement],
+        isComplete: Bool
+    ) -> Range<Int>? {
+        let lowerBound = min(max(sourceRange.lowerBound, 0), sourceCount)
+        let upperBound = min(max(sourceRange.upperBound, lowerBound), sourceCount)
+        // An empty span stays empty: snapping bounds out to a formula would grow it.
+        guard lowerBound < upperBound else { return lowerBound..<lowerBound }
+
+        // The first formula that ends after (for the upper bound: at or after) the bound decides:
+        // before it the text maps 1:1, inside it the bound takes the placeholder's edge.
+        let atLower = replacements.first { lowerBound < $0.source.upperBound }
+        let atUpper = replacements.first { upperBound <= $0.source.upperBound }
+        guard isComplete || atUpper != nil else { return nil }
+        let last = replacements.last
+        func mapped(_ bound: Int, at formula: Replacement?, inside: KeyPath<Range<Int>, Int>) -> Int {
+            guard let formula else {
+                return bound - (last?.source.upperBound ?? 0) + (last?.processed.upperBound ?? 0)
             }
-            if upper == nil, upperBound <= mathEnd {
-                upper = upperBound <= mathStart
-                    ? processedCursor + (upperBound - sourceCursor)
-                    : placeholderEnd
+            guard bound > formula.source.lowerBound else {
+                return formula.processed.lowerBound - (formula.source.lowerBound - bound)
             }
-            if lower != nil, upper != nil { break }
-            sourceCursor = mathEnd
-            processedCursor = placeholderEnd
+            return formula.processed[keyPath: inside]
         }
-        let resolvedLower = lower ?? processedCursor + (lowerBound - sourceCursor)
-        let resolvedUpper = upper ?? processedCursor + (upperBound - sourceCursor)
-        guard resolvedLower <= resolvedUpper, resolvedUpper <= processedUTF8.count else {
-            return nil
-        }
-        return resolvedLower..<resolvedUpper
+        let lower = mapped(lowerBound, at: atLower, inside: \.lowerBound)
+        let upper = mapped(upperBound, at: atUpper, inside: \.upperBound)
+        guard lower <= upper, upper <= processedCount else { return nil }
+        return lower..<upper
     }
 
     /// The `Character` boundary at or before (or, rounding up, at or after) a UTF-8 offset.
     static func characterBoundary(
-        in text: String,
+        in text: Substring,
         utf8Offset: Int,
         roundingUp: Bool
     ) -> String.Index {
