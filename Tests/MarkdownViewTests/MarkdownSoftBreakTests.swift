@@ -93,10 +93,12 @@ struct MarkdownSoftBreakTests {
             ("lines after stay one text", ["$", " one\ntwo\nthree"], "$ one|two\nthree"),
             ("a formula on every line", ["a ", "$", "\nb ", "$", "\nc ", "$"], "a $|b $|c $"),
             ("only a break between two", ["$", "\n", "$"], "$|$"),
+            ("a line break tag", ["$", "<br>", "$"], "$|$"),
             ("text between two breaks", ["$", "\nwhere\n", "$"], "$|where|$"),
         ]
         for row in table {
-            let result = MarkdownNodeView.rows(of: row.contents.map { $0 == "$" ? view : MarkdownNodeView($0) })
+            let tag = MarkdownNodeView(AttributedString("<br>", attributes: AttributeContainer().isHTML(true)))
+            let result = MarkdownNodeView.rows(of: row.contents.map { $0 == "$" ? view : $0 == "<br>" ? tag : MarkdownNodeView($0) })
             let shown = result.contents.enumerated().map { index, node in
                 (result.starts.contains(index) ? "|" : "") + (node.asAttributedString.map { String($0.characters) } ?? "$")
             }
