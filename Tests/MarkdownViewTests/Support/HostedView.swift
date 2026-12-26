@@ -21,7 +21,7 @@ final class HostedView {
     #endif
     private static let size = CGSize(width: 600, height: 400)
 
-    init(_ view: some View) {
+    init(_ view: some View) async {
         let root = view.frame(width: Self.size.width, height: Self.size.height, alignment: .topLeading)
         #if os(macOS)
         host = NSHostingView(rootView: root)
@@ -34,16 +34,17 @@ final class HostedView {
         window.orderFrontRegardless()
         #else
         controller = UIHostingController(rootView: root)
+        controller.safeAreaRegions = []
         host = controller.view
         window = UIWindow(frame: CGRect(origin: .zero, size: Self.size))
         window.rootViewController = controller
         window.isHidden = false
         #endif
-        settle()
+        await settle()
     }
 
-    /// Lets pending updates land.
-    func settle() {
+    /// Lets pending updates land. The main actor is free meanwhile: the other suites wait for it.
+    func settle() async {
         for _ in 0..<3 {
             #if os(macOS)
             host.layoutSubtreeIfNeeded()
@@ -51,7 +52,7 @@ final class HostedView {
             host.setNeedsLayout()
             host.layoutIfNeeded()
             #endif
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            try? await Task.sleep(for: .milliseconds(20))
         }
     }
 

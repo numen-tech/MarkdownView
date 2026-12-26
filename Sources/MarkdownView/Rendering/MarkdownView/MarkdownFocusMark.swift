@@ -26,7 +26,10 @@ struct MarkdownFocusMark: ViewModifier {
             let origins = origins()
             content.backgroundPreferenceValue(Text.LayoutKey.self) { layouts in
                 if !origins.isEmpty, let layout = layouts.first {
-                    MarkdownFocusMarkView(focus: focus, origins: origins, layout: layout)
+                    MarkdownFocusMarkView(
+                        focus: focus, origins: origins, origin: layout.origin,
+                        lines: MarkdownFocusLayout(layout.layout, paragraphs: origins.paragraphs)
+                    )
                 }
             }
         } else {
@@ -39,13 +42,14 @@ struct MarkdownFocusMark: ViewModifier {
 private struct MarkdownFocusMarkView: View {
     var focus: MarkdownHighlightFocus
     var origins: MarkdownFocusOrigins
-    var layout: Text.LayoutKey.AnchoredLayout
+    var origin: Anchor<CGPoint>
+    var lines: MarkdownFocusLayout
 
     var body: some View {
         let ranges = focus.range().map(origins.displayedRanges(of:)) ?? []
         GeometryReader { proxy in
-            let rects = ranges.flatMap { MarkdownFocusLayout.rects(for: $0, in: layout.layout) }
-            let origin = proxy[layout.origin]
+            let rects = ranges.flatMap(lines.rects(for:))
+            let origin = proxy[origin]
             Path { path in
                 for rect in rects {
                     path.addRoundedRect(
@@ -86,6 +90,8 @@ struct MarkdownFocusOrigins {
     /// Where the isolates stand that the displayed text has on top of the text, as UTF-16 offsets
     /// into the text, ascending.
     private var isolates: [Int] = []
+    /// The displayed text's paragraphs, for ``MarkdownFocusLayout``.
+    private(set) var paragraphs: [Range<Int>] = []
 
     var isEmpty: Bool { pieces.isEmpty }
 
@@ -97,7 +103,9 @@ struct MarkdownFocusOrigins {
             start += characters.utf16.count
         }
         if !pieces.isEmpty {
-            isolates = Self.isolates(in: String(displayed.characters), over: String(text.characters))
+            let shown = String(displayed.characters)
+            isolates = Self.isolates(in: shown, over: String(text.characters))
+            paragraphs = MarkdownFocusLayout.paragraphs(of: shown)
         }
     }
 
@@ -105,6 +113,7 @@ struct MarkdownFocusOrigins {
     init(plainText text: String) {
         guard !text.isEmpty else { return }
         pieces = [Piece(text: text[...], run: MarkdownSourceRun(range: 0..<text.utf8.count, isVerbatim: true), start: 0)]
+        paragraphs = MarkdownFocusLayout.paragraphs(of: text)
     }
 
     /// The displayed text's UTF-16 ranges that render `source`: one per stretch, touching ones joined.
@@ -161,29 +170,85 @@ struct MarkdownFocusOrigins {
     }
 }
 
-/// Finds a text range in a laid-out text.
-enum MarkdownFocusLayout {
+/// A laid-out text's lines, and where its characters stand in them.
+struct MarkdownFocusLayout {
+    private struct Row {
+        var line: Text.Layout.Line
+        /// The text's UTF-16 unit that the layout calls `base` in this line.
+        var start: Int
+        /// The line's units of the text, first to last.
+        var units: ClosedRange<Int>
+    }
+
+    private var rows: [Row] = []
+    /// The index of a paragraph's first unit.
+    private var base: Text.Layout.CharacterIndex?
+
+    /// `Text.Layout` counts UTF-16 units, and starts again at nothing in every paragraph; an empty
+    /// paragraph has a line without runs. So the lines are matched with the paragraphs of `text` that
+    /// hold something. Nothing is found in a text whose lines don't match, such as one cut by a line
+    /// limit: no mark is better than one on another word.
+    init(_ layout: Text.Layout, paragraphs: [Range<Int>]) {
+        let lines = layout.compactMap { line in Self.bounds(of: line).map { (line, $0) } }
+        guard let base = lines.map(\.1.lowerBound).min() else { return }
+        var rows: [Row] = []
+        var paragraph = -1
+        var last: Text.Layout.CharacterIndex?
+        for (line, bounds) in lines {
+            if last.map({ bounds.lowerBound <= $0 }) ?? true { paragraph += 1 }
+            last = bounds.upperBound
+            guard paragraphs.indices.contains(paragraph) else { return }
+            let start = paragraphs[paragraph].lowerBound
+            let lower = start + base.distance(to: bounds.lowerBound)
+            rows.append(Row(line: line, start: start, units: lower...(start + base.distance(to: bounds.upperBound))))
+        }
+        guard paragraph == paragraphs.count - 1 else { return }
+        self.base = base
+        self.rows = rows
+    }
+
+    /// The UTF-16 ranges of a text's paragraphs that hold something, without their line breaks. None
+    /// when one starts with a break the layout has no character for: its first unit can't be told.
+    static func paragraphs(of text: String) -> [Range<Int>] {
+        var paragraphs: [Range<Int>] = []
+        var lower = 0
+        var offset = 0
+        for unit in text.utf16 {
+            switch unit {
+            case 0x0A, 0x0D, 0x2029:
+                if offset > lower { paragraphs.append(lower..<offset) }
+                lower = offset + 1
+            case 0x0B, 0x0C, 0x85, 0x2028:
+                if offset == lower { return [] }
+            default:
+                break
+            }
+            offset += 1
+        }
+        if offset > lower { paragraphs.append(lower..<offset) }
+        return paragraphs
+    }
+
     /// The rectangles that hold `range` (UTF-16 offsets into the text), one per line and unbroken
     /// stretch, in the layout's own space.
-    static func rects(for range: Range<Int>, in layout: Text.Layout) -> [CGRect] {
-        guard let first = layout.first.flatMap(bounds(of:))?.lowerBound else { return [] }
-        let target = first.advanced(by: range.lowerBound)..<first.advanced(by: range.upperBound)
+    func rects(for range: Range<Int>) -> [CGRect] {
+        guard let base, !range.isEmpty else { return [] }
         // Lines ascend: the first one that does not end before the range.
-        var low = layout.startIndex
-        var high = layout.endIndex
+        var low = rows.startIndex
+        var high = rows.endIndex
         while low < high {
             let mid = (low + high) / 2
-            if let bounds = bounds(of: layout[mid]), bounds.upperBound < target.lowerBound {
+            if rows[mid].units.upperBound < range.lowerBound {
                 low = mid + 1
             } else {
                 high = mid
             }
         }
         var rects: [CGRect] = []
-        for line in layout[low...] {
-            guard let bounds = bounds(of: line) else { continue }
-            if bounds.lowerBound >= target.upperBound { break }
-            rects += self.rects(for: target, in: line)
+        for row in rows[low...] {
+            if row.units.lowerBound >= range.upperBound { break }
+            let target = base.advanced(by: range.lowerBound - row.start)..<base.advanced(by: range.upperBound - row.start)
+            rects += Self.rects(for: target, in: row.line)
         }
         return rects
     }
