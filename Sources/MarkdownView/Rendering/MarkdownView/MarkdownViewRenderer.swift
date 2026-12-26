@@ -150,7 +150,11 @@ struct MarkdownViewRenderer: @preconcurrency MarkupVisitor {
         // numen fork (gemma4-qat#3123): the line ends here, as at a hard break. It carries no
         // highlight: a background on a line's end could be drawn to the edge of the text.
         if configuration.preservesSoftBreaks {
-            return MarkdownNodeView(softBreak.followsLineBreakTag ? "" : "\n")
+            if softBreak.followsLineBreakTag { return MarkdownNodeView("") }
+            var lineEnd = AttributedString("\n")
+            lineEnd[AttributeScopes.MarkdownViewAttributeScope.SourceRunAttribute.self] =
+                configuration.resolvedHighlight?.sourceRun(of: softBreak)
+            return MarkdownNodeView(lineEnd)
         }
         // numen fork: a span running across the line break keeps its highlight unbroken.
         // swift-markdown gives a soft break no range, so its neighbours bound it.

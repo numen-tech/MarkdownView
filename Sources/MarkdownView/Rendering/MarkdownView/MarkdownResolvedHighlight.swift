@@ -123,6 +123,22 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
         return punctuationStretches(in: plainText, reported: reported) ?? []
     }
 
+    /// The source of a soft break shown as a line break, when the span covers it: the newline behind
+    /// the text before it, past the spaces a line may end with. swift-markdown gives a break no range.
+    func sourceRun(of softBreak: SoftBreak) -> MarkdownSourceRun? {
+        guard softBreak.indexInParent > 0,
+              let before = byteRange(of: softBreak.parent?.child(at: softBreak.indexInParent - 1)?.range)
+        else { return nil }
+        let rest = processedText.utf8.dropFirst(before.upperBound)
+        let spaces = rest.prefix { $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") }.count
+        let newline = before.upperBound + spaces
+        let ending = rest.dropFirst(spaces).prefix(2)
+        let length = ending.first == UInt8(ascii: "\n") ? 1 : ending.elementsEqual([0x0D, 0x0A]) ? 2 : 0
+        guard length > 0, range.lowerBound <= newline, newline + length <= range.upperBound else { return nil }
+        let start = sourceOffset(ofProcessed: newline)
+        return MarkdownSourceRun(range: start..<(start + length), isVerbatim: length == 1)
+    }
+
     /// The stretch of an inline code span: the code between its backticks (and the one space they
     /// may hold), none when the source writes it otherwise (a line break in it).
     func stretches(ofCode code: String, nodeRange: SourceRange?) -> [Stretch] {

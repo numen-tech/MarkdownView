@@ -41,6 +41,40 @@ struct MarkdownSoftBreakTests {
         #expect(marked == ["line", "second"])
     }
 
+    @Test("A word is found on either side of a preserved break, and the break leads to its newline", .tags(.rendering))
+    func focus() throws {
+        let rows: [(name: String, markdown: String, sentence: String, marks: [(word: String, shown: [String])])] = [
+            ("a sentence over two lines", "Deep blue\nwaves roll. More.", "Deep blue\nwaves roll.",
+             [("blue", ["blue"]), ("waves", ["waves"]), ("blue\nwaves", ["blue\nwaves"]), ("More", [])]),
+            ("behind a bold lead line and a space", "Été.\n\n**Lead:** \nThe rest.", "**Lead:** \nThe rest.",
+             [("Lead", ["Lead"]), ("rest", ["rest"]), ("\n", ["\n"])]),
+            ("in a quote", "> one\n> two", "one\n> two", [("one\n> two", ["one\ntwo"])]),
+            ("past the sentence's end", "One.\nTwo.", "One.", [("One", ["One"]), ("\n", [])]),
+        ]
+        for row in rows {
+            let parsed = parse(row.markdown)
+            var configuration = MarkdownRendererConfiguration()
+            configuration.preservesSoftBreaks = true
+            configuration.highlightedSpan = MarkdownHighlightedSpan(
+                range: MarkdownHighlightedSpanTests.bytes(of: row.sentence, in: row.markdown), color: .red)
+            var renderer = MarkdownViewRenderer(
+                configuration: configuration.resolvingHighlight(against: parsed), mathContext: nil, elementRenderers: [])
+            var block = try #require(parsed.document.child(at: parsed.document.childCount - 1))
+            if block is BlockQuote { block = try #require(block.child(at: 0)) }
+            let text = try #require(renderer.visit(block).asAttributedString)
+            let units = Array(String(text.characters).utf16)
+            let origins = MarkdownFocusOrigins(text: text, displayed: text)
+            let start = try #require(row.markdown.range(of: row.sentence)).lowerBound
+            for (word, shown) in row.marks {
+                let range = try #require(row.markdown.range(of: word, range: start..<row.markdown.endIndex))
+                let lower = row.markdown.utf8.distance(from: row.markdown.startIndex, to: range.lowerBound)
+                let marks = origins.displayedRanges(of: lower..<(lower + word.utf8.count))
+                    .map { String(decoding: units[$0], as: UTF16.self) }
+                #expect(marks == shown, "\(row.name): \(word.debugDescription)")
+            }
+        }
+    }
+
     @Test("An isolate left open ends at a preserved soft break", .tags(.rendering))
     func direction() {
         let markdown = "\u{2067}**abc**\nمرحبا"
