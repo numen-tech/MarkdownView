@@ -27,7 +27,12 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
         var source: Range<Int>
     }
 
-    init?(_ span: MarkdownHighlightedSpan, parseResult: MarkdownParseResult) {
+    /// What leads a node's text back to its place, nil when nothing asks for it.
+    private var placedTexts: MarkdownPlacedTexts?
+
+    /// `tracksSource` tags what the span covers with the source it came from, for
+    /// `markdownHighlightFocus(_:)`.
+    init?(_ span: MarkdownHighlightedSpan, parseResult: MarkdownParseResult, tracksSource: Bool = true) {
         let processedText = parseResult.processedSnapshot.text
         let sourceText = parseResult.sourceSnapshot.text
         let (replacements, isComplete) = Self.replacements(
@@ -42,6 +47,7 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
         self.color = span.color
         self.processedText = processedText
         self.lineStarts = Self.lineStarts(of: processedText)
+        self.placedTexts = tracksSource ? MarkdownPlacedTexts() : nil
     }
 
     // MARK: Nodes
@@ -118,7 +124,7 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
     /// node or one that differs by smart punctuation, none of any other (escapes, entities).
     func stretches(of node: Markdown.Text) -> [Stretch] {
         let plainText = node.plainText
-        guard !plainText.isEmpty, let reported = byteRange(of: node.range) else { return [] }
+        guard placedTexts != nil, !plainText.isEmpty, let reported = byteRange(of: node.range) else { return [] }
         let stretches: [Stretch] = if let bytes = verbatim(plainText, in: reported) {
             [Stretch(text: plainText.startIndex..<plainText.endIndex, processed: bytes, isVerbatim: true)]
         } else {
@@ -127,108 +133,20 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
         return !stretches.isEmpty && isPlaced(plainText, of: node, at: reported.lowerBound) ? stretches : []
     }
 
-    /// Whether `text`, a node's own, came from `offset`. cmark reports some places wrongly: behind a
-    /// backslash hard break, a line break in a link or a link definition, on a lazy or indented
-    /// line, behind an escaped `|` in a table. An equal text that stands there passes `verbatim`,
-    /// so a text its block holds more than once must have as many equals before it, and in all, in
-    /// the source as in the parsed block.
+    /// Whether `text`, a node's own, came from `offset`: an equal text elsewhere passes `verbatim`.
     private func isPlaced(_ text: String, of node: any Markup, at offset: Int) -> Bool {
-        var ancestor = node.parent
-        while let inline = ancestor, !(inline is any BlockMarkup) || inline.range == nil { ancestor = inline.parent }
-        guard let block = ancestor, let blockRange = byteRange(of: block.range), blockRange.contains(offset)
+        guard let placedTexts, let block = MarkdownPlacedTexts.block(of: node),
+              let blockRange = byteRange(of: block.range)
         else { return false }
-
-        // The spaces at a text's ends are not everywhere the source's.
-        let spaces = text.utf8.prefix { $0 == UInt8(ascii: " ") }.count
-        var trimmed = Array(text.utf8.dropFirst(spaces))
-        while trimmed.last == UInt8(ascii: " ") { trimmed.removeLast() }
-        let needle = Self.straightened(trimmed.isEmpty ? Array(text.utf8) : trimmed)
-        let start = trimmed.isEmpty ? offset : offset + spaces
-
-        let bytes = processedText.utf8.dropFirst(blockRange.lowerBound).prefix(blockRange.count)
-        let source = Self.offsets(of: needle, in: Self.straightened(Array(bytes)))
-        guard source.count > 1 else { return source.count == 1 }
-        let sourceStart = Self.straightened(Array(bytes.prefix(start - blockRange.lowerBound))).count
-
-        var parsed = ParsedText(node: node, source: String(decoding: bytes, as: UTF8.self))
-        parsed.append(block)
-        guard let nodeStart = parsed.nodeStart else { return false }
-        let equals = Self.offsets(of: needle, in: Self.straightened(parsed.bytes))
-        let parsedStart = Self.straightened(Array(parsed.bytes.prefix(nodeStart))).count + (trimmed.isEmpty ? 0 : spaces)
-        return equals.count == source.count
-            && equals.firstIndex(of: parsedStart) == source.firstIndex(of: sourceStart)
-            && source.contains(sourceStart)
-    }
-
-    /// A block's text as its nodes have it, with what the source writes between them where an equal
-    /// of a node's text can hide: code's fences, a link's destination and its title.
-    private struct ParsedText {
-        var node: any Markup
-        var source: String
-        var bytes: [UInt8] = []
-        /// Where the text of `node` starts.
-        var nodeStart: Int?
-
-        mutating func append(_ markup: any Markup) {
-            let isNode = markup.isIdentical(to: node)
-            switch markup {
-            case let text as Markdown.Text:
-                if isNode { nodeStart = bytes.count }
-                bytes += text.plainText.utf8
-            case let code as InlineCode:
-                bytes.append(UInt8(ascii: "`"))
-                if isNode { nodeStart = bytes.count }
-                bytes += Array(code.code.utf8) + [UInt8(ascii: "`")]
-            case let html as InlineHTML:
-                bytes += html.rawHTML.utf8
-            case is SoftBreak, is LineBreak:
-                bytes.append(UInt8(ascii: "\n"))
-            default:
-                for child in markup.children { append(child) }
-                let destination = (markup as? Markdown.Link)?.destination ?? (markup as? Markdown.Image)?.source
-                if let destination, !destination.isEmpty, source.contains("](" + destination) {
-                    bytes += Array(("](" + destination).utf8)
-                }
-                let title = (markup as? Markdown.Link)?.title ?? (markup as? Markdown.Image)?.title
-                if let title, !title.isEmpty, source.contains(title) {
-                    bytes += Array("\"\(title)\"".utf8)
-                }
-                if !(markup is any InlineMarkup) { bytes.append(UInt8(ascii: "\n")) }
-            }
-        }
-    }
-
-    /// `bytes` with the punctuation cmark curls or joins written as in the source.
-    private static func straightened(_ bytes: [UInt8]) -> [UInt8] {
-        guard bytes.contains(0xE2) else { return bytes }
-        var straight: [UInt8] = []
-        straight.reserveCapacity(bytes.count)
-        var index = 0
-        while index < bytes.count {
-            if bytes[index] == 0xE2, index + 2 < bytes.count, bytes[index + 1] == 0x80,
-               let written = smartPunctuation[Character(Unicode.Scalar(0x2000 + UInt32(bytes[index + 2]) - 0x80)!)]?.first {
-                straight += written
-                index += 3
-            } else {
-                straight.append(bytes[index])
-                index += 1
-            }
-        }
-        return straight
-    }
-
-    private static func offsets(of needle: [UInt8], in bytes: [UInt8]) -> [Int] {
-        guard let first = needle.first, needle.count <= bytes.count else { return [] }
-        return (0...(bytes.count - needle.count)).filter {
-            bytes[$0] == first && bytes[$0..<($0 + needle.count)].elementsEqual(needle)
-        }
+        return placedTexts.isPlaced(
+            text, of: node, at: offset, in: block, blockRange: blockRange, processedText: processedText)
     }
 
     /// The source of a soft break shown as a line break, when the span covers it: the newline behind
     /// the text before it, past the spaces a line may end with, when that text's own place is known.
     /// swift-markdown gives a break no range.
     func sourceRun(of softBreak: SoftBreak) -> MarkdownSourceRun? {
-        guard softBreak.indexInParent > 0,
+        guard placedTexts != nil, softBreak.indexInParent > 0,
               let previous = softBreak.parent?.child(at: softBreak.indexInParent - 1),
               let before = byteRange(of: previous.range),
               range.lowerBound <= before.upperBound, before.upperBound < range.upperBound
@@ -256,7 +174,7 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
     /// break in it).
     func stretches(of node: InlineCode) -> [Stretch] {
         let code = node.code
-        guard !code.isEmpty, let reported = byteRange(of: node.range) else { return [] }
+        guard placedTexts != nil, !code.isEmpty, let reported = byteRange(of: node.range) else { return [] }
         let utf8 = processedText.utf8
         let bytes = Array(utf8.dropFirst(reported.lowerBound).prefix(reported.count))
         let fence = bytes.prefix { $0 == UInt8(ascii: "`") }.count
@@ -316,7 +234,7 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
     }
 
     /// What cmark's smart punctuation writes for the ASCII it replaces.
-    private static let smartPunctuation: [Character: [[UInt8]]] = [
+    static let smartPunctuation: [Character: [[UInt8]]] = [
         "\u{2018}": [Array("'".utf8)],
         "\u{2019}": [Array("'".utf8)],
         "\u{201C}": [Array("\"".utf8)],
@@ -533,10 +451,11 @@ extension MarkdownRendererConfiguration {
     /// The configuration a `MarkdownView` renders `parseResult` with: its highlighted span
     /// resolved against that document, and the source span cleared so a `MarkdownView` nested in
     /// the content (inside a custom renderer) does not apply it to its own, different source.
-    func resolvingHighlight(against parseResult: MarkdownParseResult) -> Self {
+    /// `tracksSource` is for `markdownHighlightFocus(_:)`.
+    func resolvingHighlight(against parseResult: MarkdownParseResult, tracksSource: Bool = true) -> Self {
         var configuration = self
         configuration.resolvedHighlight = highlightedSpan.flatMap {
-            MarkdownResolvedHighlight($0, parseResult: parseResult)
+            MarkdownResolvedHighlight($0, parseResult: parseResult, tracksSource: tracksSource)
         }
         configuration.highlightedSpan = nil
         return configuration

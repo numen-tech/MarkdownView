@@ -84,6 +84,33 @@ struct MarkdownHighlightFocusTests {
         }
     }
 
+    @Test("Each of many equal words keeps its place", .tags(.rendering))
+    func longParagraph() throws {
+        let count = 1_000
+        let markdown = String(repeating: "**go** ", count: count)
+        let (displayed, origins) = try focused(Case(name: "", markdown: markdown, word: "go", marks: []))
+        #expect(displayed.utf16.count == count * 3 - 1)
+        for word in [0, 1, count / 2, count - 1] {
+            #expect(origins.displayedRanges(of: (word * 7 + 2)..<(word * 7 + 4)) == [(word * 3)..<(word * 3 + 2)])
+        }
+    }
+
+    @Test("Without a focus nothing is led back to the source", .tags(.rendering))
+    func withoutFocus() throws {
+        let markdown = "Il **pleut** `ici`."
+        let result = MarkdownDocumentParser.parse(
+            MarkdownParseRequest(sourceText: markdown, mathContext: nil, elementRenderers: []))
+        var configuration = MarkdownRendererConfiguration()
+        configuration.highlightedSpan = MarkdownHighlightedSpan(range: 0..<markdown.utf8.count, color: .red)
+        var renderer = MarkdownViewRenderer(
+            configuration: configuration.resolvingHighlight(against: result, tracksSource: false), mathContext: nil,
+            elementRenderers: [])
+        let node = try #require(result.document.child(at: 0))
+        let text = try #require(renderer.visit(node).asAttributedString)
+        #expect(text.runs.contains { $0.backgroundColor == Color.red })
+        #expect(MarkdownFocusOrigins(text: text, displayed: text).isEmpty)
+    }
+
     @Test("A formula before the word does not move it", .tags(.rendering, .math))
     func afterMath() throws {
         let markdown = "The sum $x^2 + y^2$ is big.\n\nIt $z$ is.\n\nThe next word."
