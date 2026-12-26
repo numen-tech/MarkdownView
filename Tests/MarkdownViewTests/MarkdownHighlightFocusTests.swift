@@ -137,6 +137,7 @@ struct MarkdownHighlightFocusTests {
         Placed(name: "joined paragraphs", text: "Un deux.\n\nTrois quatre.\n\nCinq six.", words: [("deux", 0), ("Trois", 2), ("quatre", 2), ("six", 4)]),
         Placed(name: "wrapped paragraphs", text: "Un deux trois quatre.\r\n\u{2029}Cinq six sept huit.\n", words: [("Un", 0), ("quatre", 1), ("Cinq", 3), ("huit", 4)], width: 140),
         Placed(name: "line breaks in a paragraph", text: "un\u{2028}\u{2028}deux\ntrois", words: [("un", 0), ("deux", 2), ("trois", 3)]),
+        Placed(name: "a paragraph that starts with a break", text: "Un.\n\u{2028}Deux.", words: [("Un", 0), ("Deux", 2)]),
         Placed(name: "Arabic", text: "\u{645}\u{631}\u{62D}\u{628}\u{627} \u{628}\u{643} \u{647}\u{646}\u{627}", words: [("\u{645}\u{631}\u{62D}\u{628}\u{627}", 0), ("\u{628}\u{643}", 0), ("\u{647}\u{646}\u{627}", 0)], isRightToLeft: true),
         Placed(name: "behind an isolate", text: "\u{2066}git\u{2069} \u{645}\u{631}\u{62D}\u{628}\u{627} \u{647}\u{646}\u{627}", words: [("\u{645}\u{631}\u{62D}\u{628}\u{627}", 0), ("\u{647}\u{646}\u{627}", 0)], isRightToLeft: true),
         Placed(name: "Korean and Chinese", text: "서울은 맑다 今天天气很好", words: [("서울은", 0), ("맑다", 0), ("天气", 0)]),
@@ -173,9 +174,22 @@ struct MarkdownHighlightFocusTests {
         #expect(MarkdownFocusLayout(whole, paragraphs: [0..<1, 2..<3, 4..<5, 6..<7]).rects(for: 0..<1).isEmpty)
     }
 
-    private func layout(_ text: String, isSelectable: Bool, width: CGFloat? = nil) async throws -> SwiftUI.Text.Layout {
+    /// A text cut short marks nothing: the layout doesn't say what became of the word at the cut.
+    @Test("A text cut short has no place for a word", .tags(.rendering), arguments: [SwiftUI.Text.TruncationMode.head, .middle, .tail])
+    func truncated(_ mode: SwiftUI.Text.TruncationMode) async throws {
+        let text = "Un deux trois quatre cinq six."
+        let whole = try await layout(text, isSelectable: false, width: 140, limit: 1, truncation: mode)
+        #expect(whole.isTruncated)
+        let lines = MarkdownFocusLayout(whole, paragraphs: MarkdownFocusLayout.paragraphs(of: text))
+        #expect(lines.rects(for: 0..<text.utf16.count).isEmpty)
+    }
+
+    private func layout(
+        _ text: String, isSelectable: Bool, width: CGFloat? = nil, limit: Int? = nil,
+        truncation: SwiftUI.Text.TruncationMode = .tail
+    ) async throws -> SwiftUI.Text.Layout {
         let captured = Captured()
-        let content = SwiftUI.Text(text).font(.system(size: 20))
+        let content = SwiftUI.Text(text).font(.system(size: 20)).lineLimit(limit).truncationMode(truncation)
             .frame(width: width, alignment: .leading).fixedSize(horizontal: width == nil, vertical: true)
             .backgroundPreferenceValue(SwiftUI.Text.LayoutKey.self) { layouts in
                 Color.clear.onAppear { captured.layout = layouts.first?.layout }

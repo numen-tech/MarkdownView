@@ -33,8 +33,9 @@ final class HostedView {
         window.contentView = host
         window.orderFrontRegardless()
         #else
-        controller = UIHostingController(rootView: root)
-        controller.safeAreaRegions = []
+        let hosting = UIHostingController(rootView: root)
+        hosting.safeAreaRegions = []
+        controller = hosting
         host = controller.view
         window = UIWindow(frame: CGRect(origin: .zero, size: Self.size))
         window.rootViewController = controller

@@ -186,9 +186,10 @@ struct MarkdownFocusLayout {
 
     /// `Text.Layout` counts UTF-16 units, and starts again at nothing in every paragraph; an empty
     /// paragraph has a line without runs. So the lines are matched with the paragraphs of `text` that
-    /// hold something. Nothing is found in a text whose lines don't match, such as one cut by a line
-    /// limit: no mark is better than one on another word.
+    /// hold something. Nothing is found in a text whose lines don't match, or in one cut short: no mark
+    /// is better than one on another word.
     init(_ layout: Text.Layout, paragraphs: [Range<Int>]) {
+        guard !layout.isTruncated else { return }
         let lines = layout.compactMap { line in Self.bounds(of: line).map { (line, $0) } }
         guard let base = lines.map(\.1.lowerBound).min() else { return }
         var rows: [Row] = []
@@ -208,25 +209,24 @@ struct MarkdownFocusLayout {
     }
 
     /// The UTF-16 ranges of a text's paragraphs that hold something, without their line breaks. None
-    /// when one starts with a break the layout has no character for: its first unit can't be told.
+    /// when each starts with a line separator: the layout has no character for one, so nothing tells
+    /// it where a paragraph's first unit is.
     static func paragraphs(of text: String) -> [Range<Int>] {
         var paragraphs: [Range<Int>] = []
+        var hasFirstUnit = false
         var lower = 0
         var offset = 0
         for unit in text.utf16 {
-            switch unit {
-            case 0x0A, 0x0D, 0x2029:
+            if unit == 0x0A || unit == 0x0D || unit == 0x2029 {
                 if offset > lower { paragraphs.append(lower..<offset) }
                 lower = offset + 1
-            case 0x0B, 0x0C, 0x85, 0x2028:
-                if offset == lower { return [] }
-            default:
-                break
+            } else if offset == lower, ![0x0B, 0x0C, 0x85, 0x2028].contains(unit) {
+                hasFirstUnit = true
             }
             offset += 1
         }
         if offset > lower { paragraphs.append(lower..<offset) }
-        return paragraphs
+        return hasFirstUnit ? paragraphs : []
     }
 
     /// The rectangles that hold `range` (UTF-16 offsets into the text), one per line and unbroken
