@@ -91,7 +91,9 @@ struct MarkdownNodeView: View {
     /// math, images), cut at the text's line breaks, and the pieces that start a new row. A text
     /// that holds a break is a block several lines tall, so a formula after it would sit beside the
     /// block's middle, and the lines after a formula would start under its right edge. Lines without
-    /// a view stay together in one text, with its line spacing and selection.
+    /// a view stay together in one text, with its line spacing and selection. An empty line is a row too,
+    /// as high as a line of text, wherever it lies: `Text` draws a line for each break it holds, also at
+    /// its end.
     static func rows(of contents: [MarkdownNodeView]) -> (contents: [MarkdownNodeView], starts: Set<Int>) {
         var pieces: [MarkdownNodeView] = []
         var starts: Set<Int> = []
@@ -116,6 +118,10 @@ struct MarkdownNodeView: View {
                 guard !range.isEmpty else { return }
                 pieces.append(MarkdownNodeView(text[range]).withDirection(content.direction))
             }
+            // Lines with no view beside them. An empty text would be lower than a line.
+            func appendRow(_ range: Range<AttributedString.Index>) {
+                if range.isEmpty { pieces.append(MarkdownNodeView(" ")) } else { append(range) }
+            }
             // The first line belongs to the row of the view before it, the last to the one after.
             var start = text.startIndex
             if position > 0 {
@@ -124,9 +130,10 @@ struct MarkdownNodeView: View {
                 start = first.upperBound
             }
             if position == contents.count - 1 {
-                append(start..<text.endIndex)
+                appendRow(start..<text.endIndex)
             } else {
-                if start <= last.lowerBound { append(start..<last.lowerBound) }
+                // Past the last break when that was the first one too: both lines have a view.
+                if start <= last.lowerBound { appendRow(start..<last.lowerBound) }
                 starts.insert(pieces.count)
                 append(last.upperBound..<text.endIndex)
             }

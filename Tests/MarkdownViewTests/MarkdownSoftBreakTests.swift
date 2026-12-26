@@ -72,6 +72,47 @@ struct MarkdownSoftBreakTests {
         }
     }
 
+    @Test("Beside a view, an empty line is as high as a line of text", .tags(.rendering))
+    func emptyRows() {
+        func height(_ content: some View) -> CGFloat {
+            let renderer = ImageRenderer(content: content)
+            renderer.proposedSize = ProposedViewSize(width: 300, height: nil)
+            var height = CGFloat.zero
+            renderer.render { size, _ in height = size.height }
+            return height
+        }
+        // The rows from top to bottom: "$" holds a box and is 40 points high, "." is a line of text.
+        // Dots side by side are the lines of one text; rows are 8 points apart.
+        let table: [(name: String, markdown: String, preserved: String, joined: String)] = [
+            ("one break", "$\\\n$", "$|$", "$|$"),
+            ("two breaks", "$\\\n\\\n$", "$|.|$", "$|.|$"),
+            ("three breaks", "$\\\n\\\n\\\n$", "$|..|$", "$|..|$"),
+            ("two breaks as spaces and a tag", "$  \n<br>$", "$|.|$", "$|.|$"),
+            ("a break at the start", "\\\n$", ".|$", ".|$"),
+            ("two breaks at the start", "\\\n\\\n$", "..|$", "..|$"),
+            ("a break at the end", "$<br>", "$|.", "$|."),
+            ("an empty line under a line", "one\\\n\\\n$", "..|$", "..|$"),
+            ("a line under an empty line", "$\\\n\\\none", "$|..", "$|.."),
+            ("a soft break, then a hard one", "$\n\\\n$", "$|.|$", "$|$"),
+            ("both around a line", "$\\\n\\\none\n\\\n$", "$|...|$", "$|..|$"),
+            ("right to left", "$ مرحبا\\\n\\\nمرحبا $", "$|.|$", "$|.|$"),
+        ]
+        // Measured, as a text of several lines isn't a multiple of one line on every platform.
+        func text(lines: Int) -> CGFloat { height(Text(Array(repeating: "x", count: lines).joined(separator: "\n"))) }
+        for row in table {
+            for (preserves, rows) in [(true, row.preserved), (false, row.joined)] {
+                let expected = rows.split(separator: "|").map { $0 == "$" ? 40 : text(lines: $0.count) }
+                let view = MarkdownView(row.markdown.replacing("$", with: "![](box:a)"))
+                    .markdownPreservesSoftBreaks(preserves)
+                    .markdownElementRenderer(.image(BoxRenderer(), urlScheme: "box"))
+                let spacing = CGFloat(expected.count - 1) * 8
+                #expect(
+                    abs(height(view) - expected.reduce(spacing, +)) < 1,
+                    "\(row.name), preserves: \(preserves): \(height(view)), not \(rows)")
+            }
+        }
+    }
+
     @Test("A forced row lies under the one before it, and the widest row is the width", .tags(.rendering))
     func forcedRowLayout() {
         let flow = FlowLayout(verticleSpacing: 8, rowStarts: [2]) {
@@ -95,5 +136,11 @@ struct MarkdownSoftBreakTests {
         configuration.preservesSoftBreaks = preserves
         return MarkdownViewRenderer(configuration: configuration, mathContext: nil, elementRenderers: [])
             .visitDocument(parse(markdown).document)
+    }
+}
+
+private struct BoxRenderer: MarkdownImageRenderer {
+    func makeBody(configuration: Configuration) -> some View {
+        Color.red.frame(width: 30, height: 40)
     }
 }
