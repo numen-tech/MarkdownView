@@ -11,7 +11,9 @@ import SwiftUI
 /// `range` answers with UTF-8 byte offsets into the markdown source, as ``MarkdownHighlightedSpan``
 /// counts them. Only the view that draws the mark calls it, so what it reads from an `@Observable`
 /// object moves the mark alone: no text, block or ``MarkdownView`` body is evaluated. The mark is
-/// drawn behind the text, from the layout the text already has.
+/// drawn behind the text, from the layout the text already has, and so behind the span's own
+/// ``MarkdownHighlightedSpan/color`` too: it shows through a translucent one, such as the default,
+/// and is hidden by an opaque one.
 ///
 /// The mark covers only text inside the ``MarkdownHighlightedSpan``, and only text it can place
 /// exactly: a text node with backslash escapes or entities, converted HTML and formulas are never
