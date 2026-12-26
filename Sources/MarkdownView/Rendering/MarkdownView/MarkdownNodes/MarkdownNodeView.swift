@@ -101,9 +101,12 @@ struct MarkdownNodeView: View {
                 continue
             }
             let characters = text.characters
-            // Raw HTML is one run until it is converted; its newlines are not lines.
-            let breaks = text.runs.filter { $0.isHTML != true }.flatMap { run in
-                characters[run.range].indices.filter { characters[$0] == "\n" }
+            // Raw HTML is one run until it is converted: a line break tag is a break, its newlines are not.
+            let breaks = text.runs.flatMap { run -> [Range<AttributedString.Index>] in
+                if run.isHTML == true {
+                    return MarkdownContentDirection.isLineBreakTag(String(characters[run.range])) ? [run.range] : []
+                }
+                return characters[run.range].indices.filter { characters[$0] == "\n" }.map { $0..<characters.index(after: $0) }
             }
             guard let first = breaks.first, let last = breaks.last else {
                 pieces.append(content)
@@ -116,16 +119,16 @@ struct MarkdownNodeView: View {
             // The first line belongs to the row of the view before it, the last to the one after.
             var start = text.startIndex
             if position > 0 {
-                append(start..<first)
+                append(start..<first.lowerBound)
                 starts.insert(pieces.count)
-                start = characters.index(after: first)
+                start = first.upperBound
             }
             if position == contents.count - 1 {
                 append(start..<text.endIndex)
             } else {
-                if start <= last { append(start..<last) }
+                if start <= last.lowerBound { append(start..<last.lowerBound) }
                 starts.insert(pieces.count)
-                append(characters.index(after: last)..<text.endIndex)
+                append(last.upperBound..<text.endIndex)
             }
         }
         return (pieces, starts)
