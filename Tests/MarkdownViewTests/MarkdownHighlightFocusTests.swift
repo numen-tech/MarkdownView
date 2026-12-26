@@ -53,6 +53,18 @@ struct MarkdownHighlightFocusTests {
         #expect(try displayedMarks(Case(name: "", markdown: markdown, word: "next", marks: []), block: 2, math: true) == ["next"])
     }
 
+    @Test("A literal copy of a formula's placeholder leaves the text before the formula", .tags(.rendering, .math))
+    func literalPlaceholder() throws {
+        let math = "First one. Then $x$."
+        let result = MarkdownDocumentParser.parse(
+            MarkdownParseRequest(sourceText: math, mathContext: MarkdownMathContext(), elementRenderers: []))
+        let placeholder = try #require(MarkdownMathPreprocessor.placeholderSegments(in: result.processedSnapshot.text).first)
+        let markdown = math + " " + result.processedSnapshot.text[placeholder.range]
+        let highlight = MarkdownHighlightedSpanTests().resolved(
+            markdown, span: MarkdownHighlightedSpanTests.bytes(of: "First one.", in: markdown), math: true)
+        #expect(highlight?.range == 0..<10)
+    }
+
     @Test("A plain text marks any part of itself", .tags(.rendering))
     func plainText() {
         let text = "Été là."
@@ -85,46 +97,84 @@ struct MarkdownHighlightFocusTests {
             .map { String(decoding: units[$0], as: UTF16.self) }
     }
 
-    #if os(macOS)
+    // MARK: - Layout
+
     @MainActor
     private final class Captured {
         var layout: Text.Layout?
-        var focused: Range<Int>?
         var asked = 0
+        var measured = 0
     }
 
-    /// The layout's character indices count UTF-16 units from the text's first: the rectangles sit on
-    /// the characters asked for, on their line.
-    @Test("The mark sits on its characters", .tags(.rendering))
-    func rectangles() throws {
-        let text = "\u{2066}a\u{2069} 👩🏽‍💻 été\nsecond line here"
-        func layout(_ text: String) throws -> Text.Layout {
-            let captured = Captured()
-            host(
-                Text(text).font(.system(size: 20, design: .monospaced)).fixedSize()
-                    .backgroundPreferenceValue(Text.LayoutKey.self) { layouts in
-                        Color.clear.onAppear { captured.layout = layouts.first?.layout }
-                    }
-            )
-            return try #require(captured.layout)
+    /// Counts how often its content is measured: a text laid out again asks its parents to.
+    private struct Measured: Layout {
+        let captured: Captured
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            MainActor.assumeIsolated { captured.measured += 1 }
+            return subviews.first?.sizeThatFits(proposal) ?? .zero
         }
-        let advance = try #require(layout("m").first).typographicBounds.width
-        let whole = try layout(text)
-        func rects(_ word: String) throws -> [CGRect] {
-            let range = try #require(text.range(of: word))
-            let lower = text.utf16.distance(from: text.startIndex, to: range.lowerBound)
-            return MarkdownFocusLayout.rects(for: lower..<(lower + word.utf16.count), in: whole)
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews.first?.place(at: bounds.origin, proposal: proposal)
         }
-        let line = try #require(rects("line").first)
-        #expect(try rects("line").count == 1)
-        #expect(abs(line.minX - 7 * advance) < 1)
-        #expect(abs(line.width - 4 * advance) < 1)
-        let accented = try #require(rects("été").first)
-        #expect(abs(accented.width - 3 * advance) < 1)
-        #expect(accented.maxY <= line.minY + 1)
-        #expect(abs(accented.maxX - whole[0].typographicBounds.rect.maxX) < 1)
-        #expect(try rects("été\nsecond").count == 2)
+    }
+
+    struct Placed: Sendable, CustomTestStringConvertible {
+        var name: String
+        var text: String
+        /// Words in order, each with the line it stands on.
+        var words: [(String, Int)]
+        var isRightToLeft = false
+        var testDescription: String { name }
+    }
+
+    nonisolated static let placed: [Placed] = [
+        Placed(name: "plain", text: "Il pleut ici.", words: [("Il", 0), ("pleut", 0), ("ici", 0)]),
+        Placed(name: "after emoji", text: "👩🏽‍💻👍🏿 un ☕️ deux", words: [("un", 0), ("☕️", 0), ("deux", 0)]),
+        Placed(name: "combining marks", text: "e\u{301}te\u{301} la\u{300} bas", words: [("e\u{301}te\u{301}", 0), ("la\u{300}", 0), ("bas", 0)]),
+        Placed(name: "joined paragraphs", text: "Un deux.\n\nTrois quatre.\n\nCinq six.", words: [("deux", 0), ("Trois", 2), ("quatre", 2), ("six", 4)]),
+        Placed(name: "Arabic", text: "\u{645}\u{631}\u{62D}\u{628}\u{627} \u{628}\u{643} \u{647}\u{646}\u{627}", words: [("\u{645}\u{631}\u{62D}\u{628}\u{627}", 0), ("\u{628}\u{643}", 0), ("\u{647}\u{646}\u{627}", 0)], isRightToLeft: true),
+        Placed(name: "behind an isolate", text: "\u{2066}git\u{2069} \u{645}\u{631}\u{62D}\u{628}\u{627} \u{647}\u{646}\u{627}", words: [("\u{645}\u{631}\u{62D}\u{628}\u{627}", 0), ("\u{647}\u{646}\u{627}", 0)], isRightToLeft: true),
+        Placed(name: "Korean and Chinese", text: "서울은 맑다 今天天气很好", words: [("서울은", 0), ("맑다", 0), ("天气", 0)]),
+    ]
+
+    /// `Text.Layout.CharacterIndex` counts UTF-16 units from the text's first: each word's rectangle
+    /// is as wide as the word alone, on its line, past the word before it. The same with a text that
+    /// can be selected.
+    @Test("The mark sits on its characters", .tags(.rendering), arguments: placed, [false, true])
+    func rectangles(_ row: Placed, isSelectable: Bool) throws {
+        let whole = try layout(row.text, isSelectable: isSelectable)
+        var last: CGRect?
+        var from = row.text.startIndex
+        for (word, line) in row.words {
+            let range = try #require(row.text.range(of: word, options: .literal, range: from..<row.text.endIndex))
+            from = range.upperBound
+            let lower = row.text.utf16.distance(from: row.text.startIndex, to: range.lowerBound)
+            let rects = MarkdownFocusLayout.rects(for: lower..<(lower + word.utf16.count), in: whole)
+            let rect = try #require(rects.first, "\(word)")
+            #expect(rects.count == 1, "\(word)")
+            let alone = try #require(layout(word, isSelectable: false).first).typographicBounds.width
+            #expect(abs(rect.width - alone) < 1.5, "\(word)")
+            // A font of its own (an emoji, Korean) is taller than its line's first.
+            #expect(whole[min(line, whole.count - 1)].typographicBounds.rect.insetBy(dx: -2, dy: -12).contains(CGPoint(x: rect.midX, y: rect.midY)), "\(word)")
+            if let last, abs(last.midY - rect.midY) < 10 {
+                #expect(row.isRightToLeft ? rect.maxX <= last.minX + 1 : rect.minX >= last.maxX - 1, "\(word)")
+            }
+            last = rect
+        }
         #expect(MarkdownFocusLayout.rects(for: 900..<910, in: whole).isEmpty)
+    }
+
+    private func layout(_ text: String, isSelectable: Bool) throws -> Text.Layout {
+        let captured = Captured()
+        let content = Text(text).font(.system(size: 20)).fixedSize()
+            .backgroundPreferenceValue(Text.LayoutKey.self) { layouts in
+                Color.clear.onAppear { captured.layout = layouts.first?.layout }
+            }
+        let hosted = HostedView(isSelectable ? AnyView(content.textSelection(.enabled)) : AnyView(content))
+        defer { hosted.close() }
+        return try #require(captured.layout)
     }
 
     @Observable @MainActor
@@ -132,60 +182,58 @@ struct MarkdownHighlightFocusTests {
         var word: Range<Int>?
     }
 
-    /// Moving the focus asks for its range again and evaluates nothing around the `MarkdownView`.
-    @Test("A step evaluates the mark alone", .tags(.rendering))
-    func stepsAlone() {
-        let markdown = "Il pleut **ici** et là."
+    private struct Host: View {
+        let markdown: String
+        let focus: MarkdownHighlightFocus
+        let bodies: Captured
+        var body: some View {
+            bodies.asked += 1
+            return Measured(captured: bodies) { MarkdownView(markdown) }
+                .markdownHighlightedSpan(MarkdownHighlightedSpan(range: 0..<markdown.utf8.count))
+                .markdownHighlightFocus(focus)
+                .textSelection(.enabled)
+                .padding(8)
+                .frame(width: 300, alignment: .leading)
+                .background(.white)
+                .environment(\.colorScheme, .light)
+        }
+    }
+
+    /// Moving the focus asks for its range again, evaluates nothing around the `MarkdownView` and lays
+    /// nothing out again, and
+    /// the mark is drawn behind a text that can be selected. `MARKDOWN_FOCUS_PNG_DIR` keeps a picture
+    /// of each step.
+    @Test("A step evaluates the mark alone and draws it", .tags(.rendering))
+    func stepsAlone() throws {
+        let markdown = "Il pleut **ici** et là, 👍🏿 bien.\n\nUn autre *paragraphe* suit."
         let reading = Reading()
         let asked = Captured()
         let bodies = Captured()
-        struct Host: View {
-            let markdown: String
-            let focus: MarkdownHighlightFocus
-            let bodies: Captured
-            var body: some View {
-                bodies.asked += 1
-                return MarkdownView(markdown)
-                    .markdownHighlightedSpan(MarkdownHighlightedSpan(range: 0..<markdown.utf8.count))
-                    .markdownHighlightFocus(focus)
-            }
-        }
-        let focus = MarkdownHighlightFocus(id: 1, color: .orange) {
+        let focus = MarkdownHighlightFocus(id: 1, color: Color(red: 0, green: 0, blue: 1), underlineColor: .black) {
             asked.asked += 1
             return reading.word
         }
-        let step = host(Host(markdown: markdown, focus: focus, bodies: bodies))
+        let hosted = HostedView(Host(markdown: markdown, focus: focus, bodies: bodies))
+        defer { hosted.close() }
         let before = bodies.asked
         #expect(before > 0)
-        for word in ["pleut", "ici", "et"] {
+        #expect(bodies.measured > 0)
+        var last = CGRect.zero
+        #expect(hosted.markedPixels(name: "none") == nil)
+        for word in ["pleut", "ici", "là", "bien", "paragraphe"] {
             asked.asked = 0
+            bodies.measured = 0
             reading.word = MarkdownHighlightedSpanTests.bytes(of: word, in: markdown)
-            step()
+            hosted.settle()
             #expect(asked.asked == 1, "\(word)")
+            #expect(bodies.measured == 0, "\(word) laid the text out again")
+            let marked = try #require(hosted.markedPixels(name: word), "\(word) is drawn")
+            #expect(marked.minY > last.maxY || marked.minX >= last.maxX - 3, "\(word): \(marked) after \(last)")
+            last = marked
         }
         #expect(bodies.asked == before)
+        reading.word = nil
+        hosted.settle()
+        #expect(hosted.markedPixels(name: "cleared") == nil)
     }
-
-    /// Hosts `view` in a window off screen and lays it out; the result lays it out again.
-    @discardableResult
-    private func host(_ view: some View) -> () -> Void {
-        let host = NSHostingView(rootView: view)
-        let window = NSWindow(
-            contentRect: NSRect(x: -20000, y: -20000, width: 600, height: 400), styleMask: [.borderless],
-            backing: .buffered, defer: false
-        )
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.orderFrontRegardless()
-        let settle = {
-            for _ in 0..<3 {
-                host.layoutSubtreeIfNeeded()
-                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-            }
-            _ = window
-        }
-        settle()
-        return settle
-    }
-    #endif
 }

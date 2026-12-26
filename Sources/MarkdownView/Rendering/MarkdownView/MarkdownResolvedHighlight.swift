@@ -30,11 +30,12 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
     init?(_ span: MarkdownHighlightedSpan, parseResult: MarkdownParseResult) {
         let processedText = parseResult.processedSnapshot.text
         let sourceText = parseResult.sourceSnapshot.text
-        guard let replacements = Self.replacements(
+        let (replacements, isComplete) = Self.replacements(
             sourceText: sourceText, processedText: processedText, mathContext: parseResult.mathContext
-        ), let range = Self.processedRange(
+        )
+        guard let range = Self.processedRange(
             for: span.range, sourceCount: sourceText.utf8.count, processedCount: processedText.utf8.count,
-            replacements: replacements
+            replacements: replacements, isComplete: isComplete
         ), !range.isEmpty else { return nil }
         self.range = range
         self.replacements = replacements
@@ -280,16 +281,16 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
         return before.source.upperBound + (offset - before.processed.upperBound)
     }
 
-    /// The formulas `processedText` holds placeholders for, in order. Nil when the placeholders do
-    /// not line up with the source (never expected).
+    /// The formulas `processedText` holds placeholders for, in order. Not complete when one does not
+    /// line up with the source (a literal copy of a formula's placeholder): the ones before it stand.
     static func replacements(
         sourceText: String,
         processedText: String,
         mathContext: MarkdownMathContext?
-    ) -> [Replacement]? {
+    ) -> (replacements: [Replacement], isComplete: Bool) {
         let sourceUTF8 = sourceText.utf8
         let processedUTF8 = processedText.utf8
-        guard !sourceUTF8.elementsEqual(processedUTF8), let mathContext else { return [] }
+        guard !sourceUTF8.elementsEqual(processedUTF8), let mathContext else { return ([], true) }
 
         var replacements: [Replacement] = []
         var cursor = (source: 0, processed: 0)
@@ -310,29 +311,30 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
             let mathStart = cursor.source + (placeholderStart - cursor.processed)
             let mathEnd = mathStart + matchedText.utf8.count
             guard placeholderStart >= cursor.processed, mathEnd <= sourceUTF8.count else {
-                return nil
+                return (replacements, false)
             }
             let mathStartIndex = sourceUTF8.index(sourceUTF8.startIndex, offsetBy: mathStart)
             let mathEndIndex = sourceUTF8.index(sourceUTF8.startIndex, offsetBy: mathEnd)
             guard sourceUTF8[mathStartIndex..<mathEndIndex].elementsEqual(matchedText.utf8) else {
-                return nil
+                return (replacements, false)
             }
             replacements.append(
                 Replacement(processed: placeholderStart..<placeholderEnd, source: mathStart..<mathEnd)
             )
             cursor = (mathEnd, placeholderEnd)
         }
-        return replacements
+        return (replacements, true)
     }
 
     /// Maps UTF-8 offsets into the source text onto the processed text. Unchanged stretches map
-    /// 1:1; a bound inside a math replacement snaps outward to its placeholder. Nil when the result
-    /// is not in the processed text (never expected).
+    /// 1:1; a bound inside a math replacement snaps outward to its placeholder. Nil for a range that
+    /// ends after the last formula that lines up when a later one does not.
     static func processedRange(
         for sourceRange: Range<Int>,
         sourceCount: Int,
         processedCount: Int,
-        replacements: [Replacement]
+        replacements: [Replacement],
+        isComplete: Bool
     ) -> Range<Int>? {
         let lowerBound = min(max(sourceRange.lowerBound, 0), sourceCount)
         let upperBound = min(max(sourceRange.upperBound, lowerBound), sourceCount)
@@ -343,6 +345,7 @@ struct MarkdownResolvedHighlight: Hashable, Sendable {
         // before it the text maps 1:1, inside it the bound takes the placeholder's edge.
         let atLower = replacements.first { lowerBound < $0.source.upperBound }
         let atUpper = replacements.first { upperBound <= $0.source.upperBound }
+        guard isComplete || atUpper != nil else { return nil }
         let last = replacements.last
         func mapped(_ bound: Int, at formula: Replacement?, inside: KeyPath<Range<Int>, Int>) -> Int {
             guard let formula else {
