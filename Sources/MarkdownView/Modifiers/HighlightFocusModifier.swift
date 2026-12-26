@@ -51,4 +51,10 @@ extension View {
     nonisolated public func markdownHighlightFocus(_ focus: MarkdownHighlightFocus?) -> some View {
         environment(\.markdownHighlightFocus, focus)
     }
+
+    /// The same mark on a plain `Text` that shows `text`: `focus.range()` counts its UTF-8 bytes, and
+    /// any part of it can be marked.
+    public func highlightFocus(_ focus: MarkdownHighlightFocus?, in text: String) -> some View {
+        modifier(MarkdownFocusMark(focus: focus) { MarkdownFocusOrigins(plainText: text) })
+    }
 }

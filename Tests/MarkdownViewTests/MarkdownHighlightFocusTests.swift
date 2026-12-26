@@ -53,6 +53,15 @@ struct MarkdownHighlightFocusTests {
         #expect(try displayedMarks(Case(name: "", markdown: markdown, word: "next", marks: []), block: 2, math: true) == ["next"])
     }
 
+    @Test("A plain text marks any part of itself", .tags(.rendering))
+    func plainText() {
+        let text = "Été là."
+        let origins = MarkdownFocusOrigins(plainText: text)
+        #expect(origins.displayedRanges(of: MarkdownHighlightedSpanTests.bytes(of: "là", in: text)) == [4..<6])
+        #expect(origins.displayedRanges(of: 90..<95).isEmpty)
+        #expect(MarkdownFocusOrigins(plainText: "").isEmpty)
+    }
+
     private func displayedMarks(_ row: Case, block: Int = 0, math: Bool = false) throws -> [String] {
         let result = MarkdownDocumentParser.parse(
             MarkdownParseRequest(

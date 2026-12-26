@@ -17,14 +17,13 @@ struct MarkdownSourceRun: Hashable, Sendable {
 /// Draws the ``MarkdownHighlightFocus`` behind one text. Without a focus in the environment the text
 /// is left alone: reading its layout has a cost.
 struct MarkdownFocusMark: ViewModifier {
-    /// The text and what is displayed of it (`MarkdownBidiIsolation`).
-    var text: AttributedString
-    var displayed: AttributedString
-    @Environment(\.markdownHighlightFocus) private var focus
+    var focus: MarkdownHighlightFocus?
+    /// Asked for only with a focus.
+    var origins: () -> MarkdownFocusOrigins
 
     func body(content: Content) -> some View {
         if let focus {
-            let origins = MarkdownFocusOrigins(text: text, displayed: displayed)
+            let origins = origins()
             content.backgroundPreferenceValue(Text.LayoutKey.self) { layouts in
                 if !origins.isEmpty, let layout = layouts.first {
                     MarkdownFocusMarkView(focus: focus, origins: origins, layout: layout)
@@ -100,6 +99,12 @@ struct MarkdownFocusOrigins {
         if !pieces.isEmpty {
             isolates = Self.isolates(in: String(displayed.characters), over: String(text.characters))
         }
+    }
+
+    /// A text shown as it is.
+    init(plainText text: String) {
+        guard !text.isEmpty else { return }
+        pieces = [Piece(text: text[...], run: MarkdownSourceRun(range: 0..<text.utf8.count, isVerbatim: true), start: 0)]
     }
 
     /// The displayed text's UTF-16 ranges that render `source`: one per stretch, touching ones joined.

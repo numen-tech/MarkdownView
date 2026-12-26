@@ -15,6 +15,8 @@ struct _MarkdownText: View {
     @State private var attributedString: RenderedState?
     /// numen fork (gemma4-qat#1765): the direction the text lays out in (its block's).
     @Environment(\.layoutDirection) private var layoutDirection
+    /// numen fork: the mark inside the highlighted span (`markdownHighlightFocus(_:)`).
+    @Environment(\.markdownHighlightFocus) private var focus
     
     init(_ text: AttributedString) {
         self.text = text
@@ -25,7 +27,7 @@ struct _MarkdownText: View {
         // numen fork (gemma4-qat#1765): left-to-right runs isolated for display only.
         let displayed = MarkdownBidiIsolation.isolated(visible, layoutDirection: layoutDirection)
         Text(displayed)
-            .modifier(MarkdownFocusMark(text: visible, displayed: displayed))
+            .modifier(MarkdownFocusMark(focus: focus) { MarkdownFocusOrigins(text: visible, displayed: displayed) })
         .task(id: text) {
             var attributedString = text
             for run in text.runs.reversed() where (run.isHTML ?? false) {
