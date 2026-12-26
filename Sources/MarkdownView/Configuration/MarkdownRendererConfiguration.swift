@@ -15,6 +15,8 @@ struct MarkdownRendererConfiguration: Hashable, AllowingModifyThroughKeyPath, Se
     var tintColors: [MarkdownTintableComponent : Color] = [:]
     var underlineLinks: Bool = false
     var listConfiguration: MarkdownListConfiguration = MarkdownListConfiguration()
+    /// numen fork (gemma4-qat#3123): a soft break shows as a line break, not as a space.
+    var preservesSoftBreaks: Bool = false
     /// numen fork: the span set by `markdownHighlightedSpan(_:)`, in source coordinates.
     var highlightedSpan: MarkdownHighlightedSpan? = nil
     /// numen fork: `highlightedSpan` resolved against the document a `MarkdownView` renders.

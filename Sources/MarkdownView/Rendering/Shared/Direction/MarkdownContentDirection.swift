@@ -91,15 +91,18 @@ public enum MarkdownContentDirection {
 
     /// The direction of a block: its first strong character outside inline code, math, HTML,
     /// images and bare links (a URL written as its own label), or nil when it has none.
-    static func of(_ markup: any Markup, skipsMath: Bool) -> LayoutDirection? {
+    /// `softBreaksEndLines`: a soft break is shown as a line break (`markdownPreservesSoftBreaks`).
+    static func of(_ markup: any Markup, skipsMath: Bool, softBreaksEndLines: Bool = false) -> LayoutDirection? {
         var isolates = 0
-        return of(markup, skipsMath: skipsMath, isolates: &isolates)
+        return of(markup, skipsMath: skipsMath, softBreaksEndLines: softBreaksEndLines, isolates: &isolates)
     }
 
     /// `isolates` is the isolate depth open at `markup`: it carries across the inline nodes of
     /// one block (`\u{2067}**مرحبا**\u{2069} hello` reads left to right), and each block starts
     /// at zero, as a paragraph ends every isolate.
-    private static func of(_ markup: any Markup, skipsMath: Bool, isolates: inout Int) -> LayoutDirection? {
+    private static func of(
+        _ markup: any Markup, skipsMath: Bool, softBreaksEndLines: Bool, isolates: inout Int
+    ) -> LayoutDirection? {
         switch markup {
         case let text as Markdown.Text:
             return firstStrong(inText: text.string, skipsMath: skipsMath, isolates: &isolates)
@@ -116,10 +119,13 @@ public enum MarkdownContentDirection {
             break
         }
         for child in markup.children {
-            // A block, a table cell and a hard line break each end every isolate (the display
-            // shows a cell as its own text and a hard break as a paragraph separator).
-            if child is any BlockMarkup || child is Markdown.Table.Cell || child is LineBreak { isolates = 0 }
-            if let direction = of(child, skipsMath: skipsMath, isolates: &isolates) { return direction }
+            // A block, a table cell and a line break each end every isolate (the display
+            // shows a cell as its own text and a line break as a paragraph separator).
+            if child is any BlockMarkup || child is Markdown.Table.Cell || child is LineBreak
+                || (softBreaksEndLines && child is SoftBreak) { isolates = 0 }
+            if let direction = of(
+                child, skipsMath: skipsMath, softBreaksEndLines: softBreaksEndLines, isolates: &isolates
+            ) { return direction }
         }
         return nil
     }
@@ -131,9 +137,14 @@ public enum MarkdownContentDirection {
         case let html as InlineHTML:
             // The display converts inline HTML: a comment or a tag shows nothing (its source
             // newlines included), and only a line break tag shows a newline.
-            return html.rawHTML.range(of: #"^<br(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?/?>$"#, options: [.regularExpression, .caseInsensitive]) != nil ? "\n" : ""
+            return isLineBreakTag(html.rawHTML) ? "\n" : ""
         default: return ""
         }
+    }
+
+    /// Whether `html` is a line break tag, `<br>` in any spelling.
+    static func isLineBreakTag(_ html: String) -> Bool {
+        html.range(of: #"^<br(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?/?>$"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// A paragraph separator (bidi class B), which ends every isolate open before it.
@@ -194,5 +205,14 @@ public enum MarkdownContentDirection {
     static func isAutolink(_ link: Markdown.Link) -> Bool {
         guard let destination = link.destination else { return false }
         return link.plainText == destination || "mailto:" + link.plainText == destination
+    }
+}
+
+extension SoftBreak {
+    /// Whether a line break tag stands right before this soft break (`one<br>` at a line's end),
+    /// which has ended the line already.
+    var followsLineBreakTag: Bool {
+        guard indexInParent > 0, let tag = parent?.child(at: indexInParent - 1) as? InlineHTML else { return false }
+        return MarkdownContentDirection.isLineBreakTag(tag.rawHTML)
     }
 }

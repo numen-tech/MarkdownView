@@ -33,6 +33,10 @@ MarkdownView(reply)
   whole-node highlights at the reported position, which can be off by the marker's width.
 - `MarkdownView` caches its last parse, so a span change re-renders without re-parsing.
 
+`.markdownPreservesSoftBreaks()` shows a single line break inside a paragraph as a line break. Off by
+default, where it is a space. In a paragraph with inline math or images, each line starts a row of its
+own; that holds for hard breaks with the option off too.
+
 ## Platforms
 
 - macOS 13.0+

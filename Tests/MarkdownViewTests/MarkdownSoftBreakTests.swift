@@ -1,0 +1,99 @@
+import Markdown
+import SwiftUI
+import Testing
+
+@testable import MarkdownView
+
+/// numen fork (gemma4-qat#3123): `markdownPreservesSoftBreaks(_:)` shows a soft break as a line break.
+@MainActor
+@Suite("Markdown Soft Breaks")
+struct MarkdownSoftBreakTests {
+    @Test("A soft break is a line break when preserved, and a space when not", .tags(.rendering))
+    func text() throws {
+        let rows: [(name: String, markdown: String, preserved: String, joined: String)] = [
+            ("one item per line", "January: 31\nFebruary: 28\nMarch: 31", "January: 31\nFebruary: 28\nMarch: 31", "January: 31 February: 28 March: 31"),
+            ("bold lead line", "**1. Lead**\nThe rest.", "1. Lead\nThe rest.", "1. Lead The rest."),
+            ("inside emphasis and a link", "*one\ntwo* [three\nfour](https://x.org)", "one\ntwo three\nfour", "one two three four"),
+            ("a hard break beside a soft one", "one  \ntwo\nthree", "one\ntwo\nthree", "one\ntwo three"),
+            ("a tag that ended the line", "one<br>\ntwo", "one<br>two", "one<br> two"),
+            ("inline code across two lines", "`a\nb` c", "a b c", "a b c"),
+            ("paragraphs stay apart", "one\ntwo\n\nthree", "one\ntwo\n\nthree", "one two\n\nthree"),
+        ]
+        for row in rows {
+            for (preserves, expected) in [(true, row.preserved), (false, row.joined)] {
+                let rendered = visit(row.markdown, preserves: preserves).asAttributedString
+                #expect(rendered.map { String($0.characters) } == expected, "\(row.name), preserves: \(preserves)")
+            }
+        }
+    }
+
+    @Test("A highlight over a preserved break marks both lines and not the break", .tags(.rendering))
+    func highlight() throws {
+        let markdown = "First line\nsecond line."
+        let parsed = parse(markdown)
+        var configuration = MarkdownRendererConfiguration()
+        configuration.preservesSoftBreaks = true
+        configuration.highlightedSpan = MarkdownHighlightedSpan(range: 6..<17, color: .red)
+        let renderer = MarkdownViewRenderer(
+            configuration: configuration.resolvingHighlight(against: parsed), mathContext: nil, elementRenderers: [])
+        let text = try #require(renderer.visitDocument(parsed.document).asAttributedString)
+        let marked = text.runs.filter { $0.backgroundColor == .red }.map { String(text[$0.range].characters) }
+        #expect(marked == ["line", "second"])
+    }
+
+    @Test("An isolate left open ends at a preserved soft break", .tags(.rendering))
+    func direction() {
+        let markdown = "\u{2067}**abc**\nمرحبا"
+        #expect(visit(markdown, preserves: true).direction == .rightToLeft)
+        #expect(visit(markdown, preserves: false).direction == nil)
+    }
+
+    @Test("Beside a view, each line of text starts a row of its own", .tags(.rendering, .math))
+    func rows() {
+        // A formula stands as "$"; "|" marks the start of a row.
+        let view = MarkdownNodeView { Color.red }
+        let table: [(name: String, contents: [String], expected: String)] = [
+            ("no break", ["Take ", "$", " now"], "Take $ now"),
+            ("a lead line, then a formula", ["Result:\n", "$", "."], "Result:|$."),
+            ("lines before stay one text", ["one\ntwo\nthree ", "$"], "one\ntwo|three $"),
+            ("lines after stay one text", ["$", " one\ntwo\nthree"], "$ one|two\nthree"),
+            ("a formula on every line", ["a ", "$", "\nb ", "$", "\nc ", "$"], "a $|b $|c $"),
+            ("only a break between two", ["$", "\n", "$"], "$|$"),
+            ("a line break tag", ["$", "<br>", "$"], "$|$"),
+            ("text between two breaks", ["$", "\nwhere\n", "$"], "$|where|$"),
+        ]
+        for row in table {
+            let tag = MarkdownNodeView(AttributedString("<br>", attributes: AttributeContainer().isHTML(true)))
+            let result = MarkdownNodeView.rows(of: row.contents.map { $0 == "$" ? view : $0 == "<br>" ? tag : MarkdownNodeView($0) })
+            let shown = result.contents.enumerated().map { index, node in
+                (result.starts.contains(index) ? "|" : "") + (node.asAttributedString.map { String($0.characters) } ?? "$")
+            }
+            #expect(shown.joined() == row.expected, "\(row.name)")
+        }
+    }
+
+    @Test("A forced row lies under the one before it, and the widest row is the width", .tags(.rendering))
+    func forcedRowLayout() {
+        let flow = FlowLayout(verticleSpacing: 8, rowStarts: [2]) {
+            Color.red.frame(width: 30, height: 10)
+            Color.red.frame(width: 20, height: 10)
+            Color.red.frame(width: 40, height: 10)
+        }
+        let renderer = ImageRenderer(content: flow)
+        renderer.proposedSize = ProposedViewSize(width: 200, height: nil)
+        var size = CGSize.zero
+        renderer.render { rendered, _ in size = rendered }
+        #expect(size == CGSize(width: 50, height: 28))
+    }
+
+    private func parse(_ markdown: String) -> MarkdownParseResult {
+        MarkdownDocumentParser.parse(MarkdownParseRequest(sourceText: markdown, mathContext: nil, elementRenderers: []))
+    }
+
+    private func visit(_ markdown: String, preserves: Bool) -> MarkdownNodeView {
+        var configuration = MarkdownRendererConfiguration()
+        configuration.preservesSoftBreaks = preserves
+        return MarkdownViewRenderer(configuration: configuration, mathContext: nil, elementRenderers: [])
+            .visitDocument(parse(markdown).document)
+    }
+}

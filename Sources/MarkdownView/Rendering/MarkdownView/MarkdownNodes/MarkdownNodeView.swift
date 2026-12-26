@@ -87,6 +87,53 @@ struct MarkdownNodeView: View {
         return MarkdownNodeView(merged).withDirection(mixed ? nil : directions.first ?? nil)
     }
 
+    /// numen fork (gemma4-qat#3123): the pieces of a paragraph that text and views share (inline
+    /// math, images), cut at the text's line breaks, and the pieces that start a new row. A text
+    /// that holds a break is a block several lines tall, so a formula after it would sit beside the
+    /// block's middle, and the lines after a formula would start under its right edge. Lines without
+    /// a view stay together in one text, with its line spacing and selection.
+    static func rows(of contents: [MarkdownNodeView]) -> (contents: [MarkdownNodeView], starts: Set<Int>) {
+        var pieces: [MarkdownNodeView] = []
+        var starts: Set<Int> = []
+        for (position, content) in contents.enumerated() {
+            guard let text = content.asAttributedString else {
+                pieces.append(content)
+                continue
+            }
+            let characters = text.characters
+            // Raw HTML is one run until it is converted: a line break tag is a break, its newlines are not.
+            let breaks = text.runs.flatMap { run -> [Range<AttributedString.Index>] in
+                if run.isHTML == true {
+                    return MarkdownContentDirection.isLineBreakTag(String(characters[run.range])) ? [run.range] : []
+                }
+                return characters[run.range].indices.filter { characters[$0] == "\n" }.map { $0..<characters.index(after: $0) }
+            }
+            guard let first = breaks.first, let last = breaks.last else {
+                pieces.append(content)
+                continue
+            }
+            func append(_ range: Range<AttributedString.Index>) {
+                guard !range.isEmpty else { return }
+                pieces.append(MarkdownNodeView(text[range]).withDirection(content.direction))
+            }
+            // The first line belongs to the row of the view before it, the last to the one after.
+            var start = text.startIndex
+            if position > 0 {
+                append(start..<first.lowerBound)
+                starts.insert(pieces.count)
+                start = first.upperBound
+            }
+            if position == contents.count - 1 {
+                append(start..<text.endIndex)
+            } else {
+                if start <= last.lowerBound { append(start..<last.lowerBound) }
+                starts.insert(pieces.count)
+                append(last.upperBound..<text.endIndex)
+            }
+        }
+        return (pieces, starts)
+    }
+
     var asAttributedString: AttributedString? {
         if case let .left(attributedString) = storage {
             return attributedString
@@ -138,9 +185,10 @@ extension MarkdownNodeView {
             direction = composedContents[0].direction
         } else {
             if layoutPolicy == .adaptive {
-                let composedView = FlowLayout(verticleSpacing: 8) {
-                    ForEach(composedContents.indices, id: \.self) {
-                        composedContents[$0].body
+                let rows = Self.rows(of: composedContents)
+                let composedView = FlowLayout(verticleSpacing: 8, rowStarts: rows.starts) {
+                    ForEach(rows.contents.indices, id: \.self) {
+                        rows.contents[$0].body
                     }
                 }
                 storage = .right(AnyView(composedView))
