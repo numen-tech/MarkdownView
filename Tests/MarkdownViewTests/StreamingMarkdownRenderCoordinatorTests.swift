@@ -9,7 +9,7 @@ import Testing
 
 @testable import MarkdownView
 
-@Suite("Streaming Markdown Render Coordinator")
+@Suite("Streaming Markdown Render Coordinator", .timeLimit(.minutes(1)))
 @MainActor
 struct StreamingMarkdownRenderCoordinatorTests {
     @Test(
@@ -44,9 +44,9 @@ struct StreamingMarkdownRenderCoordinatorTests {
             renderedSourceTexts.append(parseResult.sourceSnapshot.text)
         }
 
-        try await Task.sleep(for: renderInterval + .milliseconds(100))
-
-        #expect(renderedSourceTexts.count >= 2)
+        try await MarkdownViewTestSupport.waitUntil {
+            renderedSourceTexts.count == 2
+        }
         #expect(renderedSourceTexts.last == finalSourceText)
     }
 }

@@ -9,7 +9,7 @@ import Testing
 
 @testable import MarkdownView
 
-@Suite("Streaming Markdown Source")
+@Suite("Streaming Markdown Source", .timeLimit(.minutes(1)))
 @MainActor
 struct StreamingMarkdownSourceTests {
     @Test(
